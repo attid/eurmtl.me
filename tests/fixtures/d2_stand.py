@@ -5,6 +5,10 @@
 приложение живёт в процессе, поэтому двойник поднимается своим uvicorn на
 свободном порту, а base_url D2-таблиц на время теста указывает на него.
 Код сайта исполняется целиком: grist_manager → HTTP → двойник → Grist-формат.
+
+Кроме D2-таблиц двойник отдаёт Users/Accounts/Secretaries того же документа:
+гейт правок D2 в тест-режиме (routers/decision.py, _secretaries_by_account)
+читает их через grist_manager — сессия секретаря проходит настоящим путём.
 """
 
 import asyncio
@@ -19,7 +23,15 @@ from other.grist_tools import MTLGrist, grist_manager
 from tests.fixtures.horizon import get_free_port
 
 SEED_PATH = Path(__file__).with_name("d2_stand_seed.json")
-STAND_TABLES = ("QUESTIONS", "QUESTION_DATA", "QUESTION_TEMPLATES")
+STAND_TABLES = (
+    "QUESTIONS",
+    "QUESTION_DATA",
+    "QUESTION_TEMPLATES",
+    # Гейт правок: секретари счетов (тест-режим читает через grist_manager).
+    "EURMTL_users",
+    "EURMTL_accounts",
+    "EURMTL_secretaries",
+)
 START_TIMEOUT_SECONDS = 10.0
 STOP_TIMEOUT_SECONDS = 5.0
 

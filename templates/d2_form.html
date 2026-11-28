@@ -153,12 +153,21 @@
             </div>
 
             <div class="col-12">
-                <button type="submit" class="btn btn-primary w-100" {% if disable_fields %}disabled{% endif %}>
-                    Опубликовать<i class="ti ti-send ms-2"></i>
-                </button>
+                {# Предпросмотр: пост как он уйдёт в Telegram (шапка, подвал),
+                   POST /d2/preview — та же сборка, что публикация. #}
+                <div class="d-flex gap-2">
+                    <button type="button" class="btn btn-outline-primary" data-d2-preview
+                            {% if disable_fields %}disabled{% endif %}>
+                        Предпросмотр<i class="ti ti-eye ms-2"></i>
+                    </button>
+                    <button type="submit" class="btn btn-primary flex-fill" {% if disable_fields %}disabled{% endif %}>
+                        Опубликовать<i class="ti ti-send ms-2"></i>
+                    </button>
+                </div>
             </div>
         </div>
     </form>
+    {% include 'd2_preview_modal.html' %}
 </div>
 {% endblock %}
 
@@ -300,4 +309,5 @@
         }
     })();
 </script>
+{% include 'd2_preview_include.html' %}
 {% endblock %}

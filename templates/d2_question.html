@@ -263,19 +263,28 @@
             </div>
 
             <div class="col-12">
-                {% if is_draft %}
-                <button type="submit" class="btn btn-primary w-100" {% if disable_fields %}disabled{% endif %}>
-                    Сохранить черновик<i class="ti ti-device-floppy ms-2"></i>
-                </button>
-                {% else %}
-                <button type="submit" class="btn btn-primary w-100" {% if disable_fields %}disabled{% endif %}>
-                    Сохранить и обновить в Telegram<i class="ti ti-brand-telegram ms-2"></i>
-                </button>
-                {% endif %}
+                {# Предпросмотр: пост как он уйдёт в Telegram (шапка, подвал),
+                   POST /d2/preview — та же сборка, что публикация. #}
+                <div class="d-flex gap-2">
+                    <button type="button" class="btn btn-outline-primary" data-d2-preview="{{ row_uuid }}"
+                            {% if disable_fields %}disabled{% endif %}>
+                        Предпросмотр<i class="ti ti-eye ms-2"></i>
+                    </button>
+                    {% if is_draft %}
+                    <button type="submit" class="btn btn-primary flex-fill" {% if disable_fields %}disabled{% endif %}>
+                        Сохранить черновик<i class="ti ti-device-floppy ms-2"></i>
+                    </button>
+                    {% else %}
+                    <button type="submit" class="btn btn-primary flex-fill" {% if disable_fields %}disabled{% endif %}>
+                        Сохранить и обновить в Telegram<i class="ti ti-brand-telegram ms-2"></i>
+                    </button>
+                    {% endif %}
+                </div>
             </div>
             {% endif %}
         </div>
     {% if not readonly_view %}</form>{% else %}</div>{% endif %}
+    {% if not readonly_view %}{% include 'd2_preview_modal.html' %}{% endif %}
 </div>
 {% endblock %}
 
@@ -307,4 +316,5 @@
     })();
 </script>
 {% endif %}
+{% if not readonly_view %}{% include 'd2_preview_include.html' %}{% endif %}
 {% endblock %}

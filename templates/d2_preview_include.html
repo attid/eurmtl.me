@@ -1,0 +1,97 @@
+{# «Предпросмотр» кнопка-обработчик + стили баббла. Подключается из
+   d2_form.html и d2_question.html вместе с d2_preview_modal.html, после
+   d2_quill_include.html. Кнопка — [data-d2-preview] внутри той же form, что
+   редактор; uuid существующего вопроса — в значении атрибута.
+   Сервер: POST /d2/preview (routers/decision.py, cmd_d2_preview). #}
+<style>
+    /* «Баббл» поста следует теме сайта (решение владельца 2026-11-28): в тёмной
+       теме — тёмный, как Telegram в тёмной. Цвета — переменные Tabler, чтобы
+       тема подхватывалась сама. Приближение, не пиксель-в-пиксель. */
+    .d2-tg-post {
+        max-width: 26rem;
+        margin: 0 auto;
+        padding: .5rem .75rem;
+        background: var(--tblr-bg-surface-secondary);
+        color: var(--tblr-body-color);
+        border-radius: 1rem;
+        font-size: 1rem;
+        line-height: 1.35;
+        overflow-wrap: anywhere;
+    }
+    /* Ссылки показаны как будут, но не кликаются (владелец: работать не обязаны). */
+    .d2-tg-post a { color: var(--tblr-link-color); pointer-events: none; }
+    .d2-tg-post p { margin: 0 0 .3rem; }
+    .d2-tg-post img { display: block; max-width: 100%; height: auto; border-radius: .35rem; margin: .2rem 0; }
+    .d2-tg-post blockquote { border-left: 3px solid var(--tblr-border-color); margin: .25rem 0; padding-left: .6rem; }
+    .d2-tg-post blockquote.d2-expandable { border-left-color: #d6a700; }
+    .d2-tg-post tg-spoiler, .d2-tg-post .tg-spoiler { background: #8b98a5; color: transparent; border-radius: .25rem; }
+    .d2-tg-post tg-spoiler:hover, .d2-tg-post .tg-spoiler:hover { color: inherit; background: rgba(139, 152, 165, .35); }
+    /* color: inherit — иначе Tabler красит pre и заголовки цветом кода/заголовков страницы. */
+    .d2-tg-post pre, .d2-tg-post code { background: var(--tblr-code-bg); border-radius: .25rem; color: inherit; }
+    .d2-tg-post pre { padding: .5rem; overflow-x: auto; }
+    .d2-tg-post h1, .d2-tg-post h2, .d2-tg-post h3 { color: inherit; font-size: 1.15rem; font-weight: 700; margin: .35rem 0 .15rem; }
+</style>
+<script>
+    (function () {
+        function bodyEl() { return document.getElementById('d2PreviewBody'); }
+        function modalEl() { return document.getElementById('d2PreviewModal'); }
+
+        // Тело редактора — в #inquiry тем же путём, что сабмит: через
+        // form.onsubmit (quill-include: отказ при незавершённой загрузке
+        // картинок, копия HTML; форма нового вопроса: финальный синк строки
+        // «Вопрос N: Тема»). Возвращает false, если сабмит сейчас запрещён.
+        function collectBody(form) {
+            if (typeof form.onsubmit === 'function') {
+                return form.onsubmit({preventDefault: function () {}}) !== false;
+            }
+            var quill = window.d2Quill;
+            var hidden = form.querySelector('#inquiry');
+            if (quill && hidden) { hidden.value = quill.root.innerHTML; }
+            return true;
+        }
+
+        function show(body, html) {
+            body.innerHTML = html;
+            bootstrap.Modal.getOrCreateInstance(modalEl()).show();
+        }
+
+        document.querySelectorAll('[data-d2-preview]').forEach(function (button) {
+            button.addEventListener('click', function () {
+                var form = button.closest('form');
+                var body = bodyEl();
+                if (!form || !body || !modalEl()) { return; }
+                if (typeof bootstrap === 'undefined') {
+                    alert('Не загружен Tabler/Bootstrap — модалка недоступна.');
+                    return;
+                }
+                if (!collectBody(form)) {
+                    show(body, '<div class="alert alert-warning mb-0">Картинка ещё загружается. Дождитесь окончания загрузки и нажмите «Предпросмотр» ещё раз.</div>');
+                    return;
+                }
+                var data = new FormData(form);
+                var uuid = button.getAttribute('data-d2-preview');
+                if (uuid) { data.append('uuid', uuid); }
+                button.disabled = true;
+                show(body, '<div class="text-secondary">Собираю пост…</div>');
+                fetch('/d2/preview', {
+                    method: 'POST',
+                    body: data,
+                    credentials: 'same-origin',
+                    headers: {Accept: 'text/html'}
+                })
+                    .then(function (response) {
+                        // Текст ошибки сервера («Чтение должно быть от 1 до 3.» и т.п.) показываем как есть.
+                        return response.text().then(function (text) {
+                            if (!response.ok) { throw new Error(text || ('HTTP ' + response.status)); }
+                            return text;
+                        });
+                    })
+                    .then(function (html) { body.innerHTML = html; })
+                    .catch(function (err) {
+                        body.innerHTML = '<div class="alert alert-danger mb-0">Не удалось собрать предпросмотр: ' + err.message + '</div>';
+                    })
+                    .finally(function () { button.disabled = false; });
+            });
+        });
+    })();
+</script>
