@@ -1,0 +1,13 @@
+{# Содержимое модалки «Предпросмотр»: ответ POST /d2/preview. Пост собран
+   сервером той же функцией, что и публикация (_d2_post_html в
+   routers/decision.py). Класс .d2-tg-post описан в d2_preview_include.html. #}
+{% if is_draft %}
+<div class="alert alert-warning py-2 mb-3" role="alert">
+    Черновик: в Telegram этот пост не уйдёт.
+</div>
+{% endif %}
+<div class="d2-tg-post">{{ post_html|safe }}</div>
+<p class="text-secondary small mt-2 mb-0">
+    Приближение: шрифты, ширина и поведение спойлеров в Telegram отличаются
+    от браузера. Ссылки показаны как будут, но не кликаются.
+</p>

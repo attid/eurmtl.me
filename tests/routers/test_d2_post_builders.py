@@ -4,7 +4,8 @@
 
 import pytest
 
-from routers.decision import _d2_rich_blocks, get_full_text
+from routers.decision import _d2_base_url, _d2_post_html, _d2_rich_blocks, get_full_text
+from services.rich_converter import html_to_rich_message
 
 LINKS = (
     ("https://t.me/c/a/1",),
@@ -190,3 +191,72 @@ def test_legacy_footer_reading_default_keeps_all_links():
     assert "Первое чтение" in text
     assert "Второе чтение" in text
     assert "Третье чтение" in text
+
+
+# --- _d2_post_html: HTML поста — единственный источник шапки/тела/подвала
+# для публикации (_d2_rich_blocks) и предпросмотра (/d2/preview). ---
+
+
+def test_post_html_prefix_org_header_has_reading_tag():
+    html = _d2_post_html(
+        "☑️ #next",
+        "<p><b>Вопрос 7: Тема</b></p>",
+        org="MTLA",
+        reading=2,
+        uuid_url="abc",
+        username="@u",
+    )
+    assert html.startswith(
+        "<p><b>☑️ #next #second_reading</b></p><p><b>Вопрос 7: Тема</b></p>"
+    )
+
+
+def test_post_html_suffix_org_header_is_status_only():
+    html = _d2_post_html("❗️ #active", "<p>Тело</p>", org="PFM", reading=1)
+    assert html.startswith("<p><b>❗️ #active</b></p><p>Тело</p>")
+
+
+def test_post_html_footer_links_without_self_reading():
+    html = _d2_post_html(
+        "❗️ #active", "<p>Тело</p>", org="PFM", reading=2, links_url=LINKS
+    )
+    assert (
+        '<p><a href="https://t.me/c/a/1">Первое чтение</a> | '
+        '<a href="https://t.me/c/c/3">Третье чтение</a></p>'
+    ) in html
+    assert "Второе чтение" not in html
+
+
+def test_post_html_minimal_footer_without_links_uuid_username():
+    html = _d2_post_html("❗️ #active", "<p>Тело</p>", org="PFM", reading=1)
+    assert html == "<p><b>❗️ #active</b></p><p>Тело</p><p>---</p><p>-</p>"
+
+
+def test_post_html_body_is_verbatim():
+    """Тело — 1:1: ни авто-строк, ни нормализации (решение владельца
+    2026-11-04) — то, что увидит и предпросмотр."""
+    body = (
+        '<p><img src="/d2/img/12"></p>'
+        '<blockquote class="d2-expandable">цитата</blockquote>'
+        "<pre>line 1\nline 2</pre>"
+    )
+    html = _d2_post_html(
+        "✅ #done", body, org="MTLA", reading=3, uuid_url="abc", username="@u"
+    )
+    assert html == (
+        "<p><b>✅ #done #third_reading</b></p>"
+        + body
+        + f'<p>---</p><p>-</p><p><a href="{_d2_base_url()}/d/abc">Открыть на eurmtl.me</a></p>'
+        "<p>Added by @u</p>"
+    )
+
+
+def test_rich_blocks_are_exactly_converted_post_html():
+    """Публикация и предпросмотр расходятся только на конвертации: блоки —
+    это html_to_rich_message(_d2_post_html(...))."""
+    kwargs = dict(org="MTLA", reading=3, links_url=LINKS, uuid_url="abc", username="@u")
+    html = _d2_post_html("✅ #done", "<p>Тело</p>", **kwargs)
+    assert (
+        _d2_rich_blocks("✅ #done", "<p>Тело</p>", **kwargs)
+        == html_to_rich_message(html, _d2_base_url())["blocks"]
+    )

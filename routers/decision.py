@@ -284,8 +284,12 @@ D2_RICH_ENABLED = True  # kill-switch пилота rich-постов
 
 _READING_TAG = {1: "first_reading", 2: "second_reading", 3: "third_reading"}
 
+# uuid-заглушка предпросмотра нового вопроса/чтения: реальный uuid появится
+# при публикации, а строка «Открыть на eurmtl.me» в посте будет уже сейчас.
+PREVIEW_UUID_PLACEHOLDER = "0" * 32
 
-def _d2_rich_blocks(
+
+def _d2_post_html(
     status: str,
     inquiry: str,
     org: str = "",
@@ -293,17 +297,17 @@ def _d2_rich_blocks(
     links_url=((), (), ()),
     uuid_url: str = "",
     username: str = "",
-):
-    """Блоки InputRichMessage. Первая строка — статус: "suffix" (PFM и
-    др.) просто статус, "prefix" (MTLA/RELY) — "<статус> #<N>_reading"
-    (управляющая штука, решение владельца 2026-11-04). Дальше — BODY
-    строго как в редакторе (1:1, никаких авто-добавлений текста), затем
-    подвал: ссылки чтений ОДНОЙ строкой через « | » (без ссылки на само
-    чтение поста — «мы же там находимся», решение владельца 2026-11-04;
-    ссылок нет — строки нет), Открыть на eurmtl.me, Added by.
-    None — конвертация не удалась (фолбэк sendMessage+SULGUK)."""
-    if not D2_RICH_ENABLED:
-        return None
+) -> str:
+    """HTML поста в том виде, в каком он уйдёт в Telegram. Единственный
+    источник шапки, тела и подвала: публикация (_d2_rich_blocks, legacy
+    get_full_text рядом) и предпросмотр (/d2/preview) собирают пост только
+    здесь. Первая строка — статус: "suffix" (PFM и др.) просто статус,
+    "prefix" (MTLA/RELY) — "<статус> #<N>_reading" (управляющая штука,
+    решение владельца 2026-11-04). Дальше — BODY строго как в редакторе
+    (1:1, никаких авто-добавлений текста), затем подвал: ссылки чтений
+    ОДНОЙ строкой через « | » (без ссылки на само чтение поста — «мы же там
+    находимся», решение владельца 2026-11-04; ссылок нет — строки нет),
+    Открыть на eurmtl.me, Added by."""
     from other import orgs_config
 
     org_obj = next((o for o in orgs_config.ORGS if o.name == org), None)
@@ -327,6 +331,31 @@ def _d2_rich_blocks(
         )
     if username:
         html += f"<p>Added by {username}</p>"
+    return html
+
+
+def _d2_rich_blocks(
+    status: str,
+    inquiry: str,
+    org: str = "",
+    reading: int = 1,
+    links_url=((), (), ()),
+    uuid_url: str = "",
+    username: str = "",
+):
+    """Блоки InputRichMessage из HTML поста (_d2_post_html).
+    None — конвертация не удалась (фолбэк sendMessage+SULGUK)."""
+    if not D2_RICH_ENABLED:
+        return None
+    html = _d2_post_html(
+        status,
+        inquiry,
+        org=org,
+        reading=reading,
+        links_url=links_url,
+        uuid_url=uuid_url,
+        username=username,
+    )
     try:
         blocks = html_to_rich_message(html, _d2_base_url())["blocks"]
     except Exception as e:
@@ -1201,6 +1230,88 @@ async def cmd_d2_get_number():
         return jsonify({"number": "1"})
     questions = await grist_manager.load_table_data(MTLGrist.QUESTIONS) or []
     return jsonify({"number": str(_org_next_number(questions, org))})
+
+
+@blueprint.route("/d2/preview", methods=("POST",))
+async def cmd_d2_preview():
+    """HTML-фрагмент модалки «Предпросмотр»: пост в том виде, в каком его
+    соберёт публикация (_d2_post_html — тот же источник, что /d2/add и
+    POST /d2/<uuid>). Поля — те же, что форма нового вопроса / страницы
+    вопроса; uuid — для существующего вопроса. Гейты — как у правок: без
+    воркспейса или права → 403, чужой или несуществующий вопрос → 404 (как
+    cmd_d2_show, существование не палим). Ничего не пишет: ни Grist, ни
+    Telegram. Конвертацию в rich-блоки не проверяет: html_to_rich_message
+    отказоустойчив (не роняет и не теряет пост), а шапка и подвал есть
+    всегда — «пустых блоков», как в _d2_rich_blocks, тут не бывает."""
+    form_data = await request.form
+    status = form_data.get("status") or ""
+    inquiry = form_data.get("inquiry") or ""
+    as_draft = form_data.get("as_draft") == "on"
+    # У нового вопроса/чтения uuid ещё нет — заглушка: строка «Открыть на
+    # eurmtl.me» показывается, как будет в посте (ссылки в баббле некликабельны).
+    preview_uuid = PREVIEW_UUID_PLACEHOLDER
+    username = ""
+    links_url = (None, None, None)
+    same_reading = False
+    raw_reading = form_data.get("reading")
+
+    question_uuid = (form_data.get("uuid") or "").strip()
+    if question_uuid:
+        data_row, question = await _find_question_row(question_uuid)
+        if data_row is None or question is None:
+            return "Decision not exist =(", 404
+        org = question.get("ORG") or DEFAULT_ORG_NAME
+        if not await _org_visible(org) or not await _d2_edit_allowed(org):
+            return "Decision not exist =(", 404
+        _, question_data, _ = await _load_question_tables()
+        links_url = _question_links(question["id"], question_data)
+        # Радиокнопка опубликованного чтения disabled и в форму не попадает
+        # — как в cmd_d2_show, берём чтение строки.
+        row_reading = _readings_int(data_row) or 1
+        try:
+            reading = int(raw_reading) if raw_reading else row_reading
+        except (TypeError, ValueError):
+            return "Чтение должно быть целым числом.", 400
+        same_reading = reading == row_reading
+        if same_reading:
+            # Правка того же чтения: ссылка и автор — как у поста. Черновик
+            # строки формой не передаётся (чекбокс виден только при смене
+            # чтения) — берём из строки: «Сохранить черновик» не публикует.
+            preview_uuid = question_uuid
+            username = data_row.get("CREATED_BY") or ""
+            as_draft = not _row_is_published(data_row)
+        else:
+            # Новое чтение: автор — тот, кто его создаёт (как в cmd_d2_show).
+            username = "@" + _session_username()
+    else:
+        org = await _d2_session_org()
+        if not org or not await _d2_edit_allowed(org):
+            return "Нет права на предпросмотр в этом воркспейсе.", 403
+        try:
+            reading = int(raw_reading) if raw_reading else 1
+        except (TypeError, ValueError):
+            return "Чтение должно быть целым числом.", 400
+        # Как в /d2/add. Пользователей без Telegram-username в совете не бывает
+        # (решение владельца 2026-11-28), отдельной защиты нет.
+        username = "@" + session["userdata"]["username"]
+    max_reading = _org_readings(org)
+    if not same_reading and not 1 <= reading <= (max_reading or 1):
+        return f"Чтение должно быть от 1 до {max_reading or 1}.", 400
+
+    html = _d2_post_html(
+        status,
+        inquiry,
+        org=org,
+        reading=reading,
+        links_url=links_url,
+        uuid_url=preview_uuid,
+        username=username,
+    )
+    return await render_template(
+        "d2_preview_fragment.html",
+        post_html=html,
+        is_draft=as_draft,
+    )
 
 
 @blueprint.route("/d2/add", methods=("POST",))

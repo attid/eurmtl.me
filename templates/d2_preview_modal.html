@@ -1,0 +1,18 @@
+{# Модалка «Предпросмотр поста в Telegram». Тело (#d2PreviewBody) заполняет
+   JS из d2_preview_include.html ответом POST /d2/preview. Подключается из
+   d2_form.html и d2_question.html; стили баббла — в d2_preview_include.html,
+   поэтому include должен идти на той же странице. #}
+<div class="modal modal-blur fade" id="d2PreviewModal" tabindex="-1" role="dialog" aria-labelledby="d2PreviewTitle" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered" role="document">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="d2PreviewTitle">Предпросмотр: пост в Telegram</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
+            </div>
+            <div class="modal-body" id="d2PreviewBody"></div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Закрыть</button>
+            </div>
+        </div>
+    </div>
+</div>
