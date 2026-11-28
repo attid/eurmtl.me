@@ -86,6 +86,37 @@ def _imported_uuid(response_json: dict) -> str:
     return uuid
 
 
+async def _seed_mtla(*numbers: int) -> tuple[int, ...]:
+    """История ряда MTLA в двойнике — как если бы эти вопросы создал сайт."""
+    from other.grist_tools import MTLGrist, grist_manager
+
+    await grist_manager.post_data(
+        MTLGrist.QUESTIONS,
+        {
+            "records": [
+                {
+                    "fields": {
+                        "NUMBER": number,
+                        "TITLE": f"Прошлый вопрос №{number}",
+                        "READING": 3,
+                        "ORG": IMPORT_ORG,
+                    }
+                }
+                for number in numbers
+            ]
+        },
+    )
+    return numbers
+
+
+def _new_rows(stand, seeded: tuple[int, ...]):
+    """(вопросы MTLA, их чтения) без предыстории — только то, что импортировано."""
+    questions, readings = _mtla_rows(stand)
+    questions = [row for row in questions if row.get("NUMBER") not in seeded]
+    ids = {row["id"] for row in questions}
+    return questions, [row for row in readings if row.get("QUESTION_ID") in ids]
+
+
 def test_import_chat_matches_mtla_channel():
     assert import_chat_id() == MTLA_CHAT_ID
 
@@ -251,6 +282,7 @@ async def test_ignores_only_our_own_bot_posts(client, d2_stand):
 
 @pytest.mark.asyncio
 async def test_imports_screenshot_post_as_new_question(client, d2_stand):
+    seeded = await _seed_mtla(346)  # следующий номер ряда — 347
     response = await client.post(URL, headers=_auth(), json=_post())
 
     assert response.status_code == 200
@@ -262,7 +294,7 @@ async def test_imports_screenshot_post_as_new_question(client, d2_stand):
         1,
     )
 
-    questions, readings = _mtla_rows(d2_stand)
+    questions, readings = _new_rows(d2_stand, seeded)
     assert len(questions) == 1
     assert questions[0]["NUMBER"] == 347
     assert questions[0]["TITLE"] == "О переводе тайм-токенов"
@@ -297,6 +329,7 @@ async def test_second_delivery_of_same_post_is_ignored(client, d2_stand):
 
 @pytest.mark.asyncio
 async def test_reading_tag_sets_reading_and_status(client, d2_stand):
+    seeded = await _seed_mtla(346)
     response = await client.post(
         URL,
         headers=_auth(),
@@ -309,12 +342,13 @@ async def test_reading_tag_sets_reading_and_status(client, d2_stand):
         347,
         3,
     )
-    _, readings = _mtla_rows(d2_stand)
+    _, readings = _new_rows(d2_stand, seeded)
     assert readings[0]["STATUS"] == "☑️ #next"
 
 
 @pytest.mark.asyncio
 async def test_taken_number_becomes_new_reading_of_existing_question(client, d2_stand):
+    seeded = await _seed_mtla(346)
     first = await client.post(
         URL,
         headers=_auth(),
@@ -350,7 +384,7 @@ async def test_taken_number_becomes_new_reading_of_existing_question(client, d2_
     assert (untagged["action"], untagged["reading"]) == ("new_reading", 3)
     assert await fourth.get_json() == {"status": "ignored", "reason": "no_free_reading"}
 
-    questions, readings = _mtla_rows(d2_stand)
+    questions, readings = _new_rows(d2_stand, seeded)
     assert len(questions) == 1
     assert questions[0]["READING"] == 3  # READING вопроса доехал до нового чтения
     assert sorted(row["READING"] for row in readings) == [1, 2, 3]
@@ -363,19 +397,21 @@ async def test_taken_number_becomes_new_reading_of_existing_question(client, d2_
 
 
 @pytest.mark.asyncio
-async def test_post_without_headline_gets_no_number(client, d2_stand):
+async def test_post_without_recognised_number_takes_next_number(client, d2_stand):
+    """Пост без номера всё равно становится вопросом — со следующим номером ряда."""
+    seeded = await _seed_mtla(346)
     response = await client.post(
         URL, headers=_auth(), json=_post("Собрание совета в субботу в 18:00\nПриходите")
     )
 
     result = await response.get_json()
     assert (result["action"], result["number"], result["reading"]) == (
-        "unnumbered_question",
-        None,
+        "new_question",
+        347,
         1,
     )
-    questions, readings = _mtla_rows(d2_stand)
-    assert "NUMBER" not in questions[0]  # мусорный пост не съедает номер ряда
+    questions, readings = _new_rows(d2_stand, seeded)
+    assert questions[0]["NUMBER"] == 347
     assert questions[0]["TITLE"] == "Собрание совета в субботу в 18:00"
     assert (
         readings[0]["STATUS"] == "❗️ #active"
@@ -383,18 +419,54 @@ async def test_post_without_headline_gets_no_number(client, d2_stand):
 
 
 @pytest.mark.asyncio
+async def test_unnumbered_heading_then_numbered_readings(client, d2_stand):
+    """Реальный случай из канала (2026-11): «Вопрос _:» без номера, потом
+    «Вопрос 347:» вторым чтением и решение — всё собирается в один вопрос."""
+    seeded = await _seed_mtla(346)
+    first = await client.post(
+        URL,
+        headers=_auth(),
+        json=_post(
+            "☑️ #next #first_reading\n\nВопрос _: О переводе тайм-токенов\n\nТекст",
+            message_id=917,
+        ),
+    )
+    second = await client.post(
+        URL,
+        headers=_auth(),
+        json=_post(
+            "☑️ #next #second_reading\n\nВопрос 347: О переводе тайм-токенов\n\nТекст",
+            message_id=918,
+        ),
+    )
+    decision = await client.post(URL, headers=_auth(), json=_post(message_id=919))
+
+    assert (await first.get_json())["number"] == 347
+    assert (await second.get_json())["reading"] == 2
+    assert (await decision.get_json())["reading"] == 3
+    questions, readings = _new_rows(d2_stand, seeded)
+    assert len(questions) == 1
+    assert questions[0]["READING"] == 3
+    assert questions[0]["TITLE"] == "Вопрос _: О переводе тайм-токенов"
+    assert sorted(row["READING"] for row in readings) == [1, 2, 3]
+    assert {row["QUESTION_ID"] for row in readings} == {questions[0]["id"]}
+
+
+@pytest.mark.asyncio
 async def test_anonymous_author_has_empty_created_by(client, d2_stand):
+    seeded = await _seed_mtla(347)
     response = await client.post(
         URL, headers=_auth(), json=_post("✅ #done\n\nВопрос 348: Тема", from_user=None)
     )
 
     assert response.status_code == 200
-    _, readings = _mtla_rows(d2_stand)
+    _, readings = _new_rows(d2_stand, seeded)
     assert readings[0]["CREATED_BY"] == ""
 
 
 @pytest.mark.asyncio
 async def test_media_post_uses_caption(client, d2_stand):
+    seeded = await _seed_mtla(347)
     photo = types.PhotoSize(file_id="AgADBQAD", file_unique_id="u", width=1, height=1)
     response = await client.post(
         URL,
@@ -404,7 +476,7 @@ async def test_media_post_uses_caption(client, d2_stand):
 
     result = await response.get_json()
     assert (result["action"], result["number"]) == ("new_question", 348)
-    _, readings = _mtla_rows(d2_stand)
+    _, readings = _new_rows(d2_stand, seeded)
     assert readings[0]["BODY"] == "<p>Вопрос 348: Подпись<br>Строка</p>"
 
 
@@ -483,6 +555,7 @@ async def test_rejects_rich_message_with_non_list_blocks(client, d2_stand):
 @pytest.mark.asyncio
 async def test_media_post_without_caption_is_an_empty_question(client, d2_stand):
     """«Каждый пост»: фото без подписи тоже становится вопросом — пустым."""
+    seeded = await _seed_mtla(346)
     photo = types.PhotoSize(file_id="AgADBQAD", file_unique_id="u", width=1, height=1)
     response = await client.post(
         URL, headers=_auth(), json=_post(text=None, photo=[photo])
@@ -491,10 +564,10 @@ async def test_media_post_without_caption_is_an_empty_question(client, d2_stand)
     result = await response.get_json()
     assert (result["status"], result["action"], result["number"]) == (
         "imported",
-        "unnumbered_question",
-        None,
+        "new_question",
+        347,
     )
-    questions, readings = _mtla_rows(d2_stand)
+    questions, readings = _new_rows(d2_stand, seeded)
     assert questions[0]["TITLE"] == ""
     assert readings[0]["BODY"] == ""
     assert readings[0]["TELEGRAM_LINK"] == "https://t.me/c/2042260878/700"

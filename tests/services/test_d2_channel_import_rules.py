@@ -13,10 +13,11 @@ from routers.decision import statuses
 from services.d2_channel_import import (
     ACTION_NEW_QUESTION,
     ACTION_NEW_READING,
-    ACTION_UNNUMBERED_QUESTION,
     DEFAULT_STATUS,
     IGNORED_DUPLICATE_LINK,
     IGNORED_NO_FREE_READING,
+    NUMBER_AHEAD_LIMIT,
+    NUMBER_LOOKBACK,
     TITLE_MAX_LEN,
     ImportIgnored,
     ImportPlan,
@@ -26,7 +27,9 @@ from services.d2_channel_import import (
     detect_status,
     message_text,
     normalize_body_html,
-    parse_heading,
+    number_ceiling,
+    number_floor,
+    parse_number,
     plan_import,
     plain_text_body,
     rich_message_text,
@@ -207,30 +210,76 @@ def test_detect_reading(text, reading):
 
 
 @pytest.mark.parametrize(
-    ("text", "expected"),
+    ("text", "next_number", "expected"),
     [
-        ("✅ #done #decision\n\nВопрос 347: О переводе\n\nТекст", (347, "О переводе")),
-        ("вопрос 5 - Тема", (5, "Тема")),
-        ("Вопрос 12 — Тема", (12, "Тема")),
-        ("Вопрос 12. Тема", (12, "Тема")),
-        ("Вопрос 348:\nТема на следующей строке", (348, "Тема на следующей строке")),
+        # Форматы из реальной выгрузки канала совета.
+        (
+            "✅ #done #decision\n\nВопрос 347: О переводе\n\nТекст",
+            348,
+            (347, "О переводе"),
+        ),
+        (
+            "Question 66: On updating the representative",
+            70,
+            (66, "On updating the representative"),
+        ),
+        ("Вопрос: 134: О пополнении", 140, (134, "О пополнении")),
+        ("Вопрос № 252 Об обмене MTLCrowd", 255, (252, "Об обмене MTLCrowd")),
+        ("#347 Тема", 348, (347, "Тема")),
+        ("№ 347 Тема", 348, (347, "Тема")),
+        # Голое число — не номер вопроса: год или сумма в начале строки не
+        # должны поднять вершину ряда (иначе следующие посты выпадут из пола).
+        ("346. Тема", 348, (None, "")),
+        ("2026 год: итоги", 348, (None, "")),
+        ("500 TT активистам", 348, (None, "")),
+        ("#2026 отчётный год", 348, (None, "")),  # выше потолка ряда
+        ("вопрос 345 - Тема", 348, (345, "Тема")),
+        ("Вопрос 347 — Тема", 348, (347, "Тема")),
+        (
+            "Вопрос 347:\nТема на следующей строке",
+            348,
+            (347, "Тема на следующей строке"),
+        ),
+        ("Вопрос 349:", 348, (349, "")),
+        ("Вопрос 350:   ", 348, (350, "")),
+        # Число впереди ряда годится: канал — источник номеров, ряд догоняет.
+        ("Вопрос 352: Тема", 348, (352, "Тема")),
+        ("Вопрос 398: На границе", 348, (398, "На границе")),  # next + 50
+        ("Вопрос 399: За границей", 348, (None, "")),
+        # Позднее решение по старому вопросу — в пределах LOOKBACK от вершины.
+        ("✅ #done #decision\n\nВопрос 308: Старый", 348, (308, "Старый")),
         # Заголовок на третьей строке поиска, тема — за её пределами.
         (
             "✅ #done\n\n20 ноября\n\nВопрос 347:\n\nТема на четвёртой",
+            348,
             (347, "Тема на четвёртой"),
         ),
-        ("Вопрос 1: " + "y" * (TITLE_MAX_LEN + 50), (1, "y" * TITLE_MAX_LEN)),
-        ("Вопрос 349:", (349, "")),
-        ("Вопрос 350:   ", (350, "")),
-        ("a\nb\nВопрос 351: Тема", (351, "Тема")),
-        ("a\nb\nc\nВопрос 352: Тема", (None, "")),
-        ("Вопрос 12 марта", (None, "")),
-        ("Предлагаю вопрос 5: тема", (None, "")),
-        ("", (None, "")),
+        ("a\nb\nВопрос 347: Тема", 348, (347, "Тема")),
+        ("Вопрос 1: " + "y" * (TITLE_MAX_LEN + 50), 1, (1, "y" * TITLE_MAX_LEN)),
+        # Не распознаётся.
+        ("a\nb\nc\nВопрос 347: Тема", 348, (None, "")),  # четвёртая строка
+        ("Вопрос 12 марта", 348, (None, "")),  # ниже пола ряда: случайное число
+        ("Вопрос 287: Старый", 348, (None, "")),  # ниже пола ряда (288 — граница)
+        ("Предлагаю вопрос 345: тема", 348, (None, "")),  # не в начале строки
+        ("Перевод 345 TT активистам", 348, (None, "")),  # не в начале строки
+        (
+            "☑️ #next #first_reading\n1. Подписать\n2. Утвердить",
+            348,
+            (None, ""),
+        ),  # пункты списка
+        ("Вопрос _: О переводе", 348, (None, "")),  # номер не проставлен
+        ("", 348, (None, "")),
     ],
 )
-def test_parse_heading(text, expected):
-    assert parse_heading(text) == expected
+def test_parse_number(text, next_number, expected):
+    assert parse_number(text, next_number) == expected
+
+
+def test_number_bounds_follow_the_row():
+    assert number_floor(1) == 1  # не ниже единицы
+    assert number_floor(NUMBER_LOOKBACK + 5) == 5
+    assert number_floor(348) == 348 - NUMBER_LOOKBACK
+    assert number_ceiling(348) == 348 + NUMBER_AHEAD_LIMIT
 
 
 def test_normalize_body_html_keeps_line_breaks():
@@ -287,7 +336,12 @@ def _reading(question_id, reading, link=""):
 def _plan(
     text, questions=None, rows=None, link="https://t.me/c/2042260878/1", **kwargs
 ):
-    options = {"org": "MTLA", "org_readings": 3, "statuses": statuses} | kwargs
+    options = {
+        "org": "MTLA",
+        "org_readings": 3,
+        "next_number": 348,
+        "statuses": statuses,
+    } | kwargs
     return plan_import(
         questions=questions or [],
         question_data=rows or [],
@@ -336,7 +390,7 @@ def test_plan_free_number_creates_new_question():
 
 
 def test_plan_new_question_honours_reading_tag():
-    plan = _plan("☑️ #next #third_reading\n\nВопрос 3: Т")
+    plan = _plan("☑️ #next #third_reading\n\nВопрос 345: Т")
 
     assert (plan.action, plan.reading, plan.status) == (
         ACTION_NEW_QUESTION,
@@ -368,11 +422,11 @@ def test_plan_taken_number_becomes_reading_of_that_org_only():
 
 
 def test_plan_reading_tag_is_used_only_when_that_reading_is_free():
-    questions = [_question(5, id_=7, reading=3)]
+    questions = [_question(345, id_=7, reading=3)]
     rows = [_reading(7, 1, "https://t.me/c/1/1"), _reading(7, 3, "https://t.me/c/1/3")]
 
-    tagged_free = _plan("✅ #done #second_reading\n\nВопрос 5: Т", questions, rows)
-    tagged_busy = _plan("✅ #done #first_reading\n\nВопрос 5: Т", questions, rows)
+    tagged_free = _plan("✅ #done #second_reading\n\nВопрос 345: Т", questions, rows)
+    tagged_busy = _plan("✅ #done #first_reading\n\nВопрос 345: Т", questions, rows)
 
     # Занятые 1 и 3: тег на свободное 2 — верим; тег на занятое 1 — первое свободное.
     assert (tagged_free.action, tagged_free.reading) == (ACTION_NEW_READING, 2)
@@ -383,10 +437,10 @@ def test_plan_reading_tag_is_used_only_when_that_reading_is_free():
 
 
 def test_plan_raises_question_reading_when_new_reading_is_higher():
-    questions = [_question(5, id_=7, reading=1)]
+    questions = [_question(345, id_=7, reading=1)]
     rows = [_reading(7, 1, "https://t.me/c/1/1")]
 
-    plan = _plan("✅ #done #third_reading\n\nВопрос 5: Т", questions, rows)
+    plan = _plan("✅ #done #third_reading\n\nВопрос 345: Т", questions, rows)
 
     assert (plan.action, plan.reading, plan.question_reading) == (
         ACTION_NEW_READING,
@@ -396,10 +450,10 @@ def test_plan_raises_question_reading_when_new_reading_is_higher():
 
 
 def test_plan_no_free_reading_is_ignored():
-    questions = [_question(5, id_=7)]
+    questions = [_question(345, id_=7)]
     rows = [_reading(7, number, f"https://t.me/c/1/{number}") for number in (1, 2, 3)]
 
-    assert _plan("❗️ #active\n\nВопрос 5: Т", questions, rows) == ImportIgnored(
+    assert _plan("❗️ #active\n\nВопрос 345: Т", questions, rows) == ImportIgnored(
         IGNORED_NO_FREE_READING
     )
 
@@ -408,7 +462,9 @@ def test_plan_single_reading_org_has_one_slot():
     questions = [_question(5, id_=7, org="USDMM")]
     rows = [_reading(7, 1, "https://t.me/c/1/1")]
 
-    plan = _plan("Вопрос 5: Т", questions, rows, org="USDMM", org_readings=0)
+    plan = _plan(
+        "Вопрос 5: Т", questions, rows, org="USDMM", org_readings=0, next_number=6
+    )
 
     assert plan == ImportIgnored(IGNORED_NO_FREE_READING)
 
@@ -429,18 +485,98 @@ def test_plan_reads_numbers_edited_by_hand():
             "Собрание совета в субботу в 18:00\nПриходите",
             "Собрание совета в субботу в 18:00",
         ),
-        # «Вопрос» без номера — не заголовок, строка после статуса становится темой.
+        # Строка после статуса становится темой.
         ("🔇 #canceled\nВопрос вынесен с повестки", "Вопрос вынесен с повестки"),
+        # Номер не проставили («Вопрос _») — пост всё равно становится вопросом.
+        ("☑️ #next #first_reading\nВопрос _: О переводе", "Вопрос _: О переводе"),
         ("❗️ #active", ""),
         ("x" * (TITLE_MAX_LEN + 50), "x" * TITLE_MAX_LEN),
     ],
 )
-def test_plan_without_headline_has_no_number(text, title):
+def test_plan_without_recognised_number_takes_next_number(text, title):
     plan = _plan(text)
 
     assert plan == ImportPlan(
-        action=ACTION_UNNUMBERED_QUESTION,
+        action=ACTION_NEW_QUESTION,
         reading=1,
         status=detect_status(text, statuses),
+        number=348,
         title=title,
     )
+
+
+def test_plan_unrecognised_old_number_is_not_attached_to_old_question():
+    """Ниже пола ряда (287 при следующем 348) число вопросом не считается:
+    пост становится новым вопросом со следующим номером, а не чтением старого."""
+    questions = [_question(287, id_=7), _question(288, id_=8, reading=2)]
+    rows = [
+        _reading(7, 1, "https://t.me/c/1/1"),
+        _reading(8, 1, "https://t.me/c/2/1"),
+        _reading(8, 2, "https://t.me/c/2/2"),
+    ]
+
+    stale = _plan("✅ #done #decision\n\nВопрос 287: Старый", questions, rows)
+    late = _plan("✅ #done #decision\n\nВопрос 288: Ещё в ряду", questions, rows)
+
+    assert (stale.action, stale.number) == (ACTION_NEW_QUESTION, 348)
+    assert (late.action, late.number, late.reading, late.question_reading) == (
+        ACTION_NEW_READING,
+        288,
+        3,
+        3,
+    )
+
+
+def test_plan_late_decision_finds_its_old_question():
+    """Реальный случай: решение по вопросу 288 (id 885) пришло, когда ряд
+    дошёл до 335 — на 47 номеров позже. Оно должно попасть в вопрос 288,
+    а не съесть следующий номер ряда (иначе следующий ручной вопрос приклеится
+    к нему чтением)."""
+    questions = [_question(288, id_=7, reading=2)] + [
+        _question(n, id_=100 + n) for n in range(289, 336)
+    ]
+    rows = [_reading(7, 1, "https://t.me/c/1/1"), _reading(7, 2, "https://t.me/c/1/2")]
+
+    plan = _plan(
+        "✅ #done #decision\n\nВопрос 288: О довыборах",
+        questions,
+        rows,
+        next_number=336,
+    )
+
+    assert (plan.action, plan.number, plan.question_id, plan.reading) == (
+        ACTION_NEW_READING,
+        288,
+        7,
+        3,
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "2026 год: итоги\nТекст",  # год в начале строки
+        "500 TT активистам\nТекст",  # сумма в начале строки
+        "#2026 отчётный год\nТекст",  # выше потолка ряда
+    ],
+)
+def test_plan_bare_big_number_never_wrecks_the_row(text):
+    """Одно случайное большое число не должно стать №2026: вершина ряда
+    улетела бы вперёд, и все следующие вопросы выпали бы из пола."""
+    plan = _plan(text)
+
+    assert (plan.action, plan.number) == (ACTION_NEW_QUESTION, 348)
+
+
+def test_plan_next_number_is_int_even_if_grist_cell_is_float():
+    plan = _plan("Собрание совета", next_number=348.0)
+
+    assert plan.number == 348
+    assert type(plan.number) is int
+
+
+def test_plan_list_items_are_not_a_number():
+    """Пункт списка в первых строках не съедает пост: он получает следующий номер."""
+    plan = _plan("☑️ #next #first_reading\n1. Подписать\n2. Утвердить")
+
+    assert (plan.action, plan.number, plan.reading) == (ACTION_NEW_QUESTION, 348, 1)

@@ -100,7 +100,12 @@ async def import_channel_post(data: dict) -> dict:
         raise ChannelPostRejected(error)
 
     from other.grist_tools import MTLGrist, grist_manager
-    from routers.decision import _d2_invalidate_cache, _org_readings, statuses
+    from routers.decision import (
+        _d2_invalidate_cache,
+        _org_next_number,
+        _org_readings,
+        statuses,
+    )
 
     message_id = data["message_id"]
     chat = data["chat"]
@@ -132,6 +137,7 @@ async def import_channel_post(data: dict) -> dict:
         link=link,
         org=IMPORT_ORG,
         org_readings=_org_readings(IMPORT_ORG),
+        next_number=_org_next_number(questions, IMPORT_ORG),
         statuses=statuses,
     )
     if isinstance(plan, ImportIgnored):
@@ -145,8 +151,7 @@ async def import_channel_post(data: dict) -> dict:
     if question_id is None:
         before = {question.get("id") for question in questions}
         fields = {"TITLE": plan.title, "READING": plan.reading, "ORG": IMPORT_ORG}
-        if plan.number is not None:
-            fields["NUMBER"] = plan.number
+        fields["NUMBER"] = plan.number
         await grist_manager.post_data(
             MTLGrist.QUESTIONS, {"records": [{"fields": fields}]}
         )
