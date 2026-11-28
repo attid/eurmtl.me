@@ -167,12 +167,46 @@ async def test_anon_reads_foreign_org_question(client):
 
 
 @pytest.mark.asyncio
-async def test_anon_unknown_uuid_still_404(client):
-    """Несуществующие uuid не палим — тот же 404, что и раньше."""
-    with _mocks():
-        resp = await client.get(f"/d2/{'f' * 32}")
+async def test_anon_unknown_uuid_still_404(client, d2_stand):
+    """Несуществующие uuid не палим — статус 404 тот же. Страница больше не
+    голая строка-тупик: шапка сайта с «Login» (анониму) и «На главную».
+    Без моков: двойник стенда, у анонима нет воркспейса — кнопок D2 нет."""
+    resp = await client.get(f"/d2/{'f' * 32}")
+    body = await resp.get_data(as_text=True)
     assert resp.status_code == 404
-    assert "Decision not exist" in await resp.get_data(as_text=True)
+    assert "Вопрос не найден" in body
+    assert 'href="/login"' in body  # шапка сайта, как на остальных страницах
+    assert 'href="/" class="btn btn-outline-primary">На главную' in body
+    assert "Создать вопрос" not in body  # нет воркспейса — нет кнопок D2
+
+
+@pytest.mark.asyncio
+async def test_editor_unknown_uuid_gets_way_back(client, d2_stand):
+    """Залогиненному секретарю — шапка D2 с кнопками и «← К списку вопросов».
+    POST остаётся текстовым 404 (его читает только форма)."""
+    async with client.session_transaction() as session:
+        session["userdata"] = {"id": SECRETARY_ID, "username": "itolstov"}
+        session["user_id"] = SECRETARY_ID
+        session["d2_org"] = "PFM"
+
+    resp = await client.get(f"/d2/{'f' * 32}")
+    body = await resp.get_data(as_text=True)
+    assert resp.status_code == 404
+    assert "Вопрос не найден" in body
+    assert "Создать вопрос" in body and "Открыть список" in body
+    assert (
+        'href="/d2/fragment/edit" class="btn btn-primary">← К списку вопросов' in body
+    )
+    assert "Decision not exist" not in body
+
+    resp = await client.post(
+        f"/d2/{'f' * 32}",
+        form={"short_subject": "x", "inquiry": "<p>x</p>", "status": "❗️ #active"},
+    )
+    assert (resp.status_code, await resp.get_data(as_text=True)) == (
+        404,
+        "Decision not exist =(",
+    )
 
 
 @pytest.mark.asyncio

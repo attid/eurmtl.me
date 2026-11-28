@@ -1,0 +1,22 @@
+{% extends 'tabler_base.html' %}{% block page_title %}D2: вопрос не найден{% endblock %}
+{% block content %}
+{# GET /d2/<uuid> для несуществующего или чужого вопроса: статус 404 тот же
+   (существование не палим), но страница с шапкой сайта — анониму с «Login»,
+   залогиненному с кнопками воркспейса — и дорогой назад вместо голой строки.
+   Шапка D2 (воркспейс, «Создать вопрос», «Открыть список») — только при
+   выбранном воркспейсе, как на остальных страницах. #}
+<div class="container-xl">
+    {% include 'd2_header_buttons.html' %}
+    <div class="empty">
+        <div class="empty-header"><i class="ti ti-alert-triangle"></i></div>
+        <p class="empty-title">Вопрос не найден</p>
+        <p class="empty-subtitle text-secondary">
+            Ссылка неверная или вопрос недоступен для вашей учётной записи.
+        </p>
+        <div class="empty-action">
+            {% if org %}<a href="/d2/fragment/edit" class="btn btn-primary">← К списку вопросов</a>{% endif %}
+            <a href="/" class="btn btn-outline-primary">На главную</a>
+        </div>
+    </div>
+</div>
+{% endblock %}
