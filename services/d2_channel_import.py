@@ -18,17 +18,33 @@ from datetime import datetime
 
 DEFAULT_STATUS = "❗️ #active"  # из routers.decision.statuses, проверяется тестом
 TITLE_MAX_LEN = 200
-HEADLINE_SCAN_LINES = 3
+NUMBER_SCAN_LINES = 3
+# Номер не старше, чем на NUMBER_LOOKBACK позади вершины ряда: решение по
+# вопросу приходит много позже вершины (по выгрузке канала совета — до 47
+# номеров, решение по вопросу 288 при вершине 335), а «Вопрос 12 марта» и
+# подобные случайные числа номером вопроса не бывают.
+NUMBER_LOOKBACK = 60
+# И не дальше NUMBER_AHEAD_LIMIT вперёд: канал ведёт номер с небольшим
+# опережением (по выгрузке — до 8), а одно случайное большое число («2026»)
+# иначе подняло бы вершину ряда и сорвало нумерацию следующих постов.
+NUMBER_AHEAD_LIMIT = 50
 
 ACTION_NEW_QUESTION = "new_question"
 ACTION_NEW_READING = "new_reading"
-ACTION_UNNUMBERED_QUESTION = "unnumbered_question"
 
 IGNORED_DUPLICATE_LINK = "duplicate_link"
 IGNORED_NO_FREE_READING = "no_free_reading"
 
-# «Вопрос N: тема» — разделитель обязателен, иначе «Вопрос 12 марта» станет №12.
-_HEADING_RE = re.compile(r"^\s*Вопрос\s*(\d+)\s*[:.\-–—)]\s*(.*)$", re.IGNORECASE)
+# Номер вопроса — только с явным маркером в начале строки: «Вопрос»/«Question»
+# (с лишним двоеточием или без) или знак «№»/«#»; разделитель после числа не
+# обязателен: «Вопрос 347: тема», «Вопрос: 134: тема», «Вопрос № 252 тема»,
+# «#347 тема». Голое число («346. Тема», «2026 год», «500 TT») и число внутри
+# строки («перевод 340 TT») номером вопроса не считается: в канале совета
+# вопросов без маркера не было, а год или сумма в начале строки сорвали бы ряд.
+_NUMBER_LINE_RE = re.compile(
+    r"^\s*(?:(?:вопрос|question)\s*:?\s*(?:[№#]\s*)?|[№#]\s*)(\d{1,5})\s*[:.\-–—)]?\s*(.*)$",
+    re.IGNORECASE,
+)
 _READING_TAGS = {"first": 1, "second": 2, "third": 3}
 _READING_TAG_RE = re.compile(r"#(first|second|third)_reading\b", re.IGNORECASE)
 # Блочные теги, которые нельзя заворачивать в <p>.
@@ -43,7 +59,7 @@ class ImportPlan:
     action: str
     reading: int
     status: str
-    number: int | None = None  # None = вопрос без номера
+    number: int  # распознанный номер или следующий в ряду
     title: str = ""
     question_id: int | None = None  # существующий вопрос для new_reading
     question_reading: int | None = None  # READING вопроса после new_reading
@@ -256,27 +272,43 @@ def detect_reading(text: str) -> int | None:
     return _READING_TAGS[match.group(1).lower()] if match else None
 
 
-def parse_heading(text: str) -> tuple[int | None, str]:
-    """(номер, тема) из строки «Вопрос N: тема» в первых непустых строках.
+def number_floor(next_number: int) -> int:
+    """Номера ниже этого не считаются номером вопроса."""
+    return max(1, next_number - NUMBER_LOOKBACK)
 
-    Тема пустая — берём следующую непустую строку (даже если она за пределами
-    трёх строк поиска: предел относится к строке «Вопрос N», не к теме).
-    Строки нет — (None, "").
+
+def number_ceiling(next_number: int) -> int:
+    """Номера выше этого не считаются номером вопроса."""
+    return next_number + NUMBER_AHEAD_LIMIT
+
+
+def parse_number(text: str, next_number: int) -> tuple[int | None, str]:
+    """(номер, тема) из строки с маркером вопроса в первых непустых строках.
+
+    Число годится только между number_floor и number_ceiling: ряд идёт подряд,
+    отставание и опережение бывают небольшими. Тема — остаток
+    строки, если пуст — следующая непустая строка (даже за пределами строк
+    поиска: предел относится к строке с числом, не к теме).
+    Числа нет — (None, "").
     """
+    floor, ceiling = number_floor(next_number), number_ceiling(next_number)
     lines = [line for line in _lines(text) if line.strip()]
-    for index, line in enumerate(lines[:HEADLINE_SCAN_LINES]):
-        match = _HEADING_RE.match(line)
+    for index, line in enumerate(lines[:NUMBER_SCAN_LINES]):
+        match = _NUMBER_LINE_RE.match(line)
         if match is None:
+            continue
+        number = int(match.group(1))
+        if not floor <= number <= ceiling:
             continue
         title = match.group(2).strip()
         if not title and index + 1 < len(lines):
             title = lines[index + 1].strip()
-        return int(match.group(1)), title[:TITLE_MAX_LEN]
+        return number, title[:TITLE_MAX_LEN]
     return None, ""
 
 
 def _fallback_title(text: str, status: str) -> str:
-    """Тема без строки «Вопрос N:»: первая непустая строка кроме строки статуса."""
+    """Тема без распознанного номера: первая непустая строка кроме строки статуса."""
     lines = [line.strip() for line in _lines(text) if line.strip()]
     if not lines:
         return ""
@@ -332,28 +364,27 @@ def plan_import(
     link: str,
     org: str,
     org_readings: int,
+    next_number: int,
     statuses,
 ) -> ImportPlan | ImportIgnored:
-    """Решение по посту: новое чтение, новый вопрос (с номером или без) или пропуск.
+    """Решение по посту: новое чтение существующего вопроса, новый вопрос или пропуск.
 
-    Нумерация — решения владельца 2026-11-28: «Вопрос N» свободен → новый
-    вопрос №N; занят → новое чтение вопроса №N; строки нет → вопрос без номера
-    (мусорный пост не должен съедать номер настоящего вопроса).
+    Нумерация — решения владельца 2026-11-28: номер с маркером вопроса найден
+    → №N (свободен → новый вопрос, занят → новое чтение вопроса №N);
+    не найдено → новый вопрос со следующим номером ряда, дальше разбирается
+    руками. Задача — облегчить ручной разбор на переходный период, а не строить
+    второй способ ввода вопросов.
     """
+    # В Grist числовая ячейка может прийти float («348.0») — номер всегда int.
+    next_number = int(next_number)
     if any(_same_link(row.get("TELEGRAM_LINK"), link) for row in question_data):
         return ImportIgnored(IGNORED_DUPLICATE_LINK)
 
     status = detect_status(text, statuses)
     tagged = detect_reading(text)
-    number, heading_title = parse_heading(text)
-
+    number, title = parse_number(text, next_number)
     if number is None:
-        return ImportPlan(
-            action=ACTION_UNNUMBERED_QUESTION,
-            reading=tagged or 1,
-            status=status,
-            title=_fallback_title(text, status),
-        )
+        number, title = next_number, _fallback_title(text, status)
 
     existing = next(
         (
@@ -371,7 +402,7 @@ def plan_import(
             reading=tagged or 1,
             status=status,
             number=number,
-            title=heading_title,
+            title=title,
         )
 
     question_id = _int_or_none(existing["id"])
@@ -403,7 +434,7 @@ def plan_import(
         reading=reading,
         status=status,
         number=number,
-        title=heading_title,
+        title=title,
         question_id=existing["id"],
         question_reading=reading if reading > current_reading else None,
     )
