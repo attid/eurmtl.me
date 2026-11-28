@@ -282,6 +282,8 @@ async def test_ignores_only_our_own_bot_posts(client, d2_stand):
 
 @pytest.mark.asyncio
 async def test_imports_screenshot_post_as_new_question(client, d2_stand):
+    """Реальный пост-скриншот решения (id 919): вопроса 347 в Grist ещё нет —
+    создаётся вопрос с третьим чтением: #decision в МТЛА — третье чтение."""
     seeded = await _seed_mtla(346)  # следующий номер ряда — 347
     response = await client.post(URL, headers=_auth(), json=_post())
 
@@ -291,19 +293,19 @@ async def test_imports_screenshot_post_as_new_question(client, d2_stand):
     assert (result["action"], result["number"], result["reading"]) == (
         "new_question",
         347,
-        1,
+        3,
     )
 
     questions, readings = _new_rows(d2_stand, seeded)
     assert len(questions) == 1
     assert questions[0]["NUMBER"] == 347
     assert questions[0]["TITLE"] == "О переводе тайм-токенов"
-    assert questions[0]["READING"] == 1
+    assert questions[0]["READING"] == 3
 
     assert len(readings) == 1
     row = readings[0]
     assert row["QUESTION_ID"] == questions[0]["id"]
-    assert row["READING"] == 1
+    assert row["READING"] == 3
     assert row["UUID"] == uuid
     assert row["TELEGRAM_LINK"] == f"https://t.me/c/2042260878/{_post()['message_id']}"
     assert (
@@ -347,6 +349,27 @@ async def test_reading_tag_sets_reading_and_status(client, d2_stand):
 
 
 @pytest.mark.asyncio
+async def test_decision_tag_is_third_reading(client, d2_stand):
+    """«✅ #done #decision» — третье чтение МТЛА: тега third_reading в канале
+    совета нет (решение владельца 2026-11-28)."""
+    seeded = await _seed_mtla(346)
+    response = await client.post(
+        URL,
+        headers=_auth(),
+        json=_post("✅ #done #decision\n\nВопрос 347: Тема\n\nТекст"),
+    )
+
+    result = await response.get_json()
+    assert (result["action"], result["number"], result["reading"]) == (
+        "new_question",
+        347,
+        3,
+    )
+    _, readings = _new_rows(d2_stand, seeded)
+    assert readings[0]["STATUS"] == "✅ #done"
+
+
+@pytest.mark.asyncio
 async def test_taken_number_becomes_new_reading_of_existing_question(client, d2_stand):
     seeded = await _seed_mtla(346)
     first = await client.post(
@@ -373,7 +396,17 @@ async def test_taken_number_becomes_new_reading_of_existing_question(client, d2_
         json=_post("❗️ #active\n\nВопрос 347: Тема\n\nЧетвёртое", message_id=703),
     )
 
-    assert _imported_uuid(await first.get_json())
+    first_result = await first.get_json()
+    assert _imported_uuid(first_result)
+    assert (
+        first_result["action"],
+        first_result["number"],
+        first_result["reading"],
+    ) == (
+        "new_question",
+        347,
+        3,  # #decision — третье чтение, не первое
+    )
     tagged = await by_tag.get_json()
     assert (tagged["action"], tagged["number"], tagged["reading"]) == (
         "new_reading",
@@ -381,7 +414,10 @@ async def test_taken_number_becomes_new_reading_of_existing_question(client, d2_
         2,
     )
     untagged = await by_max.get_json()
-    assert (untagged["action"], untagged["reading"]) == ("new_reading", 3)
+    assert (untagged["action"], untagged["reading"]) == (
+        "new_reading",
+        1,
+    )  # первый свободный
     assert await fourth.get_json() == {"status": "ignored", "reason": "no_free_reading"}
 
     questions, readings = _new_rows(d2_stand, seeded)

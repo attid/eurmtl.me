@@ -282,8 +282,6 @@ def get_full_text(status, start_text, links_url, uuid_url, username, reading=0):
 D2_RICH_ENABLED = True  # kill-switch пилота rich-постов
 
 
-_READING_TAG = {1: "first_reading", 2: "second_reading", 3: "third_reading"}
-
 # uuid-заглушка предпросмотра нового вопроса/чтения: реальный uuid появится
 # при публикации, а строка «Открыть на eurmtl.me» в посте будет уже сейчас.
 PREVIEW_UUID_PLACEHOLDER = "0" * 32
@@ -302,8 +300,9 @@ def _d2_post_html(
     источник шапки, тела и подвала: публикация (_d2_rich_blocks, legacy
     get_full_text рядом) и предпросмотр (/d2/preview) собирают пост только
     здесь. Первая строка — статус: "suffix" (PFM и др.) просто статус,
-    "prefix" (MTLA/RELY) — "<статус> #<N>_reading" (управляющая штука,
-    решение владельца 2026-11-04). Дальше — BODY строго как в редакторе
+    "prefix" (MTLA/RELY) — "<статус> #<тег чтения>" (управляющая штука,
+    решение владельца 2026-11-04); тег — из orgs_config (`reading_tags`):
+    в МТЛА и RELY третье чтение — #decision. Дальше — BODY строго как в редакторе
     (1:1, никаких авто-добавлений текста), затем подвал: ссылки чтений
     ОДНОЙ строкой через « | » (без ссылки на само чтение поста — «мы же там
     находимся», решение владельца 2026-11-04; ссылок нет — строки нет),
@@ -312,7 +311,7 @@ def _d2_post_html(
 
     org_obj = next((o for o in orgs_config.ORGS if o.name == org), None)
     if org_obj and org_obj.hash_position == "prefix":
-        tag = _READING_TAG.get(reading, f"{reading}_reading")
+        tag = org_obj.reading_tag(reading)
         html = f"<p><b>{status} #{tag}</b></p>{inquiry}"
     else:
         html = f"<p><b>{status}</b></p>{inquiry}"
