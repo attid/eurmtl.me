@@ -1,3 +1,4 @@
+import re
 import uuid
 from datetime import datetime
 
@@ -261,11 +262,83 @@ def _reading_links_lines(links_url, reading: int = 0) -> list[str]:
     ]
 
 
-def get_full_text(status, start_text, links_url, uuid_url, username, reading=0):
+# Хештеги поста (решение владельца 2026-11-28): свободный набор, хранится
+# в D2_QUESTION_DATA.TAGS строкой «#technical #membership», в посте — конец
+# строки статуса после тега чтения. Подсказки формы — теги вопросов текущей
+# орги из Grist, без хардкода.
+TAG_MAX_COUNT = 5
+TAG_MAX_LEN = 32  # символов после «#»
+TAG_HINTS_MAX = 30
+_TAG_RE = re.compile(r"#\w+", re.UNICODE)  # буквы (любые), цифры, «_»
+
+
+class TagError(ValueError):
+    """Недопустимый тег: в сообщении — сам токен (для флеша)."""
+
+
+def parse_tags(raw: str) -> list[str]:
+    """Строку формы → список тегов: «#technical membership» →
+    ['#technical', '#membership']. «#» добавляется, дубликаты убираются,
+    порядок сохраняется. TagError — недопустимый токен, слишком длинный
+    тег или тегов больше TAG_MAX_COUNT."""
+    tags: list[str] = []
+    for token in (raw or "").split():
+        tag = token if token.startswith("#") else "#" + token
+        if not _TAG_RE.fullmatch(tag) or len(tag) - 1 > TAG_MAX_LEN:
+            raise TagError(token)
+        if tag not in tags:
+            tags.append(tag)
+        if len(tags) > TAG_MAX_COUNT:
+            raise TagError(token)
+    return tags
+
+
+def tags_cell(tags: list[str]) -> str:
+    """Значение колонки TAGS по списку тегов."""
+    return " ".join(tags)
+
+
+def tags_from_cell(value) -> list[str]:
+    """Список тегов из ячейки TAGS (рукописные значения не теряем, но
+    мусор вида «##» или «#a b» отсеиваем — в пост оно не попадёт)."""
+    return [tag for tag in str(value or "").split() if _TAG_RE.fullmatch(tag)]
+
+
+async def _org_tag_hints(org: str) -> list[str]:
+    """Подсказки поля «Хештеги»: различные TAGS чтений вопросов орги — по
+    частоте, затем по алфавиту, до TAG_HINTS_MAX. Теги захваченных из канала
+    постов не входят (их TAGS пуст)."""
+    questions, question_data, _ = await _load_question_tables()
+    org_question_ids = {
+        q["id"] for q in questions if (q.get("ORG") or DEFAULT_ORG_NAME) == org
+    }
+    counts: dict[str, int] = {}
+    for row in question_data:
+        if row.get("QUESTION_ID") not in org_question_ids:
+            continue
+        for tag in tags_from_cell(row.get("TAGS")):
+            counts[tag] = counts.get(tag, 0) + 1
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    return [tag for tag, _ in ranked[:TAG_HINTS_MAX]]
+
+
+def _tags_text(tags) -> str:
+    """Хвост строки статуса: « #technical #membership» либо пусто."""
+    return (" " + " ".join(tags)) if tags else ""
+
+
+def get_full_text(
+    status, start_text, links_url, uuid_url, username, reading=0, tags=()
+):
     """Legacy-текст поста (sendMessage+SULGUK). reading — номер чтения
     поста: ссылка на само чтение в подвал не выводится, ссылки остальных
-    — одной строкой через « | »; ссылок нет — строки чтений нет вовсе."""
-    full_text = [status, start_text.replace("<p><br></p>", ""), "---"]
+    — одной строкой через « | »; ссылок нет — строки чтений нет вовсе.
+    tags — в конец строки статуса."""
+    full_text = [
+        status + _tags_text(tags),
+        start_text.replace("<p><br></p>", ""),
+        "---",
+    ]
 
     reading_links = _reading_links_lines(links_url, reading)
     if reading_links:
@@ -295,6 +368,7 @@ def _d2_post_html(
     links_url=((), (), ()),
     uuid_url: str = "",
     username: str = "",
+    tags=(),
 ) -> str:
     """HTML поста в том виде, в каком он уйдёт в Telegram. Единственный
     источник шапки, тела и подвала: публикация (_d2_rich_blocks, legacy
@@ -302,7 +376,8 @@ def _d2_post_html(
     здесь. Первая строка — статус: "suffix" (PFM и др.) просто статус,
     "prefix" (MTLA/RELY) — "<статус> #<тег чтения>" (управляющая штука,
     решение владельца 2026-11-04); тег — из orgs_config (`reading_tags`):
-    в МТЛА и RELY третье чтение — #decision. Дальше — BODY строго как в редакторе
+    в МТЛА и RELY третье чтение — #decision. Затем хештеги поста (tags,
+    колонка TAGS): в конец строки статуса. Дальше — BODY строго как в редакторе
     (1:1, никаких авто-добавлений текста), затем подвал: ссылки чтений
     ОДНОЙ строкой через « | » (без ссылки на само чтение поста — «мы же там
     находимся», решение владельца 2026-11-04; ссылок нет — строки нет),
@@ -312,9 +387,9 @@ def _d2_post_html(
     org_obj = next((o for o in orgs_config.ORGS if o.name == org), None)
     if org_obj and org_obj.hash_position == "prefix":
         tag = org_obj.reading_tag(reading)
-        html = f"<p><b>{status} #{tag}</b></p>{inquiry}"
+        html = f"<p><b>{status} #{tag}{_tags_text(tags)}</b></p>{inquiry}"
     else:
-        html = f"<p><b>{status}</b></p>{inquiry}"
+        html = f"<p><b>{status}{_tags_text(tags)}</b></p>{inquiry}"
     html += "<p>---</p>"
     reading_links = _reading_links_lines(links_url, reading)
     if reading_links:
@@ -341,6 +416,7 @@ def _d2_rich_blocks(
     links_url=((), (), ()),
     uuid_url: str = "",
     username: str = "",
+    tags=(),
 ):
     """Блоки InputRichMessage из HTML поста (_d2_post_html).
     None — конвертация не удалась (фолбэк sendMessage+SULGUK)."""
@@ -354,6 +430,7 @@ def _d2_rich_blocks(
         links_url=links_url,
         uuid_url=uuid_url,
         username=username,
+        tags=tags,
     )
     try:
         blocks = html_to_rich_message(html, _d2_base_url())["blocks"]
@@ -376,6 +453,7 @@ async def _d2_send_rich(
     links_url=((), (), ()),
     uuid_url: str = "",
     username: str = "",
+    tags=(),
 ):
     """sendRichMessage в канал. Возвращает message_id или None (ошибка уже
     залогирована warning'ом — вызывающий решает про фолбэк)."""
@@ -387,6 +465,7 @@ async def _d2_send_rich(
         links_url=links_url,
         uuid_url=uuid_url,
         username=username,
+        tags=tags,
     )
     if blocks is None:
         return None
@@ -419,6 +498,7 @@ async def _d2_edit_rich(
     links_url=((), (), ()),
     uuid_url: str = "",
     username: str = "",
+    tags=(),
 ) -> bool:
     """editMessageText(rich_message=...) опубликованного поста. message_id
     передаётся строкой как есть (из TELEGRAM_LINK), приводим к int.
@@ -432,6 +512,7 @@ async def _d2_edit_rich(
         links_url=links_url,
         uuid_url=uuid_url,
         username=username,
+        tags=tags,
     )
     if blocks is None:
         return False
@@ -720,6 +801,14 @@ async def cmd_d2_show(question_uuid):
             # публикации, автостатус прошлого не трогается (решение
             # владельца 2026-10-11: #next — только при публикации).
             as_draft = form_data.get("as_draft") == "on"
+            try:
+                tags = parse_tags(form_data.get("tags", ""))
+            except TagError as e:
+                await flash(
+                    f"Хештег «{e}» не подходит: буквы, цифры и «_», "
+                    f"до {TAG_MAX_LEN} символов, до {TAG_MAX_COUNT} тегов."
+                )
+                return redirect(f"/d2/{question_uuid}")
 
             from other.grist_tools import grist_manager, MTLGrist
 
@@ -765,6 +854,7 @@ async def cmd_d2_show(question_uuid):
                                 "fields": {
                                     "BODY": inquiry,
                                     "STATUS": status,
+                                    "TAGS": tags_cell(tags),
                                 },
                             }
                         ]
@@ -801,7 +891,13 @@ async def cmd_d2_show(question_uuid):
                 )
                 _d2_invalidate_cache()
                 text = get_full_text(
-                    status, inquiry, links_url, question_uuid, username, new_reading
+                    status,
+                    inquiry,
+                    links_url,
+                    question_uuid,
+                    username,
+                    new_reading,
+                    tags=tags,
                 )
                 telegram_link = _row_telegram_link(data_row)
                 if not _row_is_published(data_row):
@@ -825,6 +921,7 @@ async def cmd_d2_show(question_uuid):
                             links_url=links_url,
                             uuid_url=question_uuid,
                             username=username,
+                            tags=tags,
                         )
                         if not edited:
                             # Пост мог быть не rich (старые публикации) —
@@ -854,7 +951,13 @@ async def cmd_d2_show(question_uuid):
                 # 2026-10-11).
                 new_uuid = uuid.uuid4().hex
                 text = get_full_text(
-                    status, inquiry, links_url, new_uuid, username, new_reading
+                    status,
+                    inquiry,
+                    links_url,
+                    new_uuid,
+                    username,
+                    new_reading,
+                    tags=tags,
                 )
                 channel = None
                 message_id = None
@@ -871,6 +974,7 @@ async def cmd_d2_show(question_uuid):
                             links_url=links_url,
                             uuid_url=new_uuid,
                             username=username,
+                            tags=tags,
                         )
                         if message_id is None:
                             message_id = await _d2_send_legacy(channel, text)
@@ -882,6 +986,7 @@ async def cmd_d2_show(question_uuid):
                     "BODY": inquiry,
                     "EXTRA": "",
                     "STATUS": status,
+                    "TAGS": tags_cell(tags),
                     # Автор нового чтения — тот, кто его создал (сессия),
                     # не автор прошлого чтения: иначе владелец-не-секретарь
                     # не сможет опубликовать свой черновик-чтение.
@@ -902,6 +1007,7 @@ async def cmd_d2_show(question_uuid):
                                     "fields": {
                                         "BODY": inquiry,
                                         "STATUS": status,
+                                        "TAGS": tags_cell(tags),
                                     },
                                 }
                             ]
@@ -980,6 +1086,8 @@ async def cmd_d2_show(question_uuid):
                             links_url=updated_links,
                             uuid_url=question_uuid,
                             username=username,
+                            # Пост прошлого чтения — со своими тегами.
+                            tags=tags_from_cell(data_row.get("TAGS")),
                         )
                         logger.info(
                             f"D2 reading change: правка поста прошлого чтения "
@@ -1061,6 +1169,8 @@ async def cmd_d2_show(question_uuid):
         is_draft=is_draft,
         can_publish=can_publish,
         readonly_view=readonly_view,
+        tags=data_row.get("TAGS") or "",
+        tag_hints=await _org_tag_hints(org),
         # Орга вопроса — отдельной переменной: бейдж вопроса показывает
         # РЕАЛЬНУЮ оргу вопроса, а не сессионную из шапки воркспейса
         # (та затирала её: «None» у анонима / чужая орга). Шапка
@@ -1103,6 +1213,8 @@ async def cmd_d2_publish(question_uuid):
     username = data_row.get("CREATED_BY") or ""
 
     telegram_link = _row_telegram_link(data_row)
+    # Теги публикуемого поста — из строки (кнопка «Опубликовать» форму не шлёт).
+    tags = tags_from_cell(data_row.get("TAGS"))
     channel = await resolve_channel(org, reading)
     logger.info(
         f"D2 publish: uuid={question_uuid} [{org}] №{question.get('NUMBER')} "
@@ -1126,6 +1238,7 @@ async def cmd_d2_publish(question_uuid):
             links_url=links_url,
             uuid_url=question_uuid,
             username=username,
+            tags=tags,
         )
         if published:
             await flash("Пост в Telegram обновлён.", "good")
@@ -1148,10 +1261,11 @@ async def cmd_d2_publish(question_uuid):
             links_url=links_url,
             uuid_url=question_uuid,
             username=username,
+            tags=tags,
         )
         if message_id is None:
             text = get_full_text(
-                status, inquiry, links_url, question_uuid, username, reading
+                status, inquiry, links_url, question_uuid, username, reading, tags=tags
             )
             message_id = await _d2_send_legacy(channel, text)
         if message_id is None:
@@ -1227,6 +1341,8 @@ async def cmd_d2_form():
         readings_total=_org_readings(org),
         statuses=statuses_list,
         user_weight=user_weight,
+        tags="",
+        tag_hints=await _org_tag_hints(org),
         **await _d2_workspace_context(),
     )
 
@@ -1257,11 +1373,13 @@ async def cmd_d2_preview():
     status = form_data.get("status") or ""
     inquiry = form_data.get("inquiry") or ""
     as_draft = form_data.get("as_draft") == "on"
+    raw_tags = form_data.get("tags") or ""
     # У нового вопроса/чтения uuid ещё нет — заглушка: строка «Открыть на
     # eurmtl.me» показывается, как будет в посте (ссылки в баббле некликабельны).
     preview_uuid = PREVIEW_UUID_PLACEHOLDER
     username = ""
     links_url = (None, None, None)
+    tags: list[str] = []
     same_reading = False
     raw_reading = form_data.get("reading")
 
@@ -1293,6 +1411,13 @@ async def cmd_d2_preview():
         else:
             # Новое чтение: автор — тот, кто его создаёт (как в cmd_d2_show).
             username = "@" + _session_username()
+        # Теги существующего вопроса — из формы: с ними «Сохранить и
+        # обновить в Telegram» соберёт пост и запишет TAGS (кнопка
+        # «Опубликовать» форму не шлёт — берёт TAGS из строки).
+        try:
+            tags = parse_tags(raw_tags)
+        except TagError as e:
+            return f"Хештег «{e}» не подходит.", 400
     else:
         org = await _d2_session_org()
         if not org or not await _d2_edit_allowed(org):
@@ -1301,6 +1426,10 @@ async def cmd_d2_preview():
             reading = int(raw_reading) if raw_reading else 1
         except (TypeError, ValueError):
             return "Чтение должно быть целым числом.", 400
+        try:
+            tags = parse_tags(raw_tags)
+        except TagError as e:
+            return f"Хештег «{e}» не подходит.", 400
         # Как в /d2/add. Пользователей без Telegram-username в совете не бывает
         # (решение владельца 2026-11-28), отдельной защиты нет.
         username = "@" + session["userdata"]["username"]
@@ -1316,6 +1445,7 @@ async def cmd_d2_preview():
         links_url=links_url,
         uuid_url=preview_uuid,
         username=username,
+        tags=tags,
     )
     return await render_template(
         "d2_preview_fragment.html",
@@ -1350,6 +1480,14 @@ async def cmd_d2_add():
         await flash(f"Чтение должно быть от 1 до {max_reading or 1}.")
         return redirect("/d2/fragment/form")
     as_draft = form_data.get("as_draft") == "on"
+    try:
+        tags = parse_tags(form_data.get("tags", ""))
+    except TagError as e:
+        await flash(
+            f"Хештег «{e}» не подходит: буквы, цифры и «_», "
+            f"до {TAG_MAX_LEN} символов, до {TAG_MAX_COUNT} тегов."
+        )
+        return redirect("/d2/fragment/form")
 
     if not await _d2_edit_allowed(org):
         return redirect("/d2")
@@ -1430,10 +1568,11 @@ async def cmd_d2_add():
                 question_number=question_number,
                 uuid_url=d_uuid,
                 username=username,
+                tags=tags,
             )
             if message_id is None:
                 text = get_full_text(
-                    status, inquiry, [[], [], []], d_uuid, username, reading
+                    status, inquiry, [[], [], []], d_uuid, username, reading, tags=tags
                 )
                 message_id = await _d2_send_legacy(channel, text)
 
@@ -1444,6 +1583,7 @@ async def cmd_d2_add():
         "BODY": inquiry,
         "EXTRA": "",
         "STATUS": status,
+        "TAGS": tags_cell(tags),
         "CREATED_BY": username,
         "CREATED_AT": datetime.now().isoformat(),
     }
@@ -1606,6 +1746,8 @@ async def cmd_d2_copy():
         readings_total=_org_readings(org),
         statuses=statuses_list,
         user_weight=user_weight,
+        tags="",
+        tag_hints=await _org_tag_hints(org),
         **await _d2_workspace_context(),
     )
 
