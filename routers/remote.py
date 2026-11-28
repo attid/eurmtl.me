@@ -11,6 +11,11 @@ from db.sql_models import (
     MMWBTransactions,
 )
 from other.grist_tools import grist_manager, MTLGrist
+from routers.d2_channel_import import (
+    CHANNEL_POST_MAX_BYTES,
+    ChannelPostRejected,
+    import_channel_post,
+)
 
 # from routers.sign_tools import parse_xdr_for_signatures # Removed, logic in service
 from services.xdr_parser import decode_xdr_to_text, is_valid_base64
@@ -94,10 +99,16 @@ async def remote_get_xdr(tr_hash):
     ), 200
 
 
+def _machine_authorized() -> bool:
+    """Bearer EURMTL_KEY — общий ключ сервисов (бот, агенты) для machine-роутов."""
+    return request.headers.get("Authorization") == (
+        f"Bearer {config.eurmtl_key.get_secret_value()}"
+    )
+
+
 @blueprint.route("/remote/get_new_pin_id")
 async def remote_get_new_pin_id():
-    api_key = request.headers.get("Authorization")
-    if api_key != f"Bearer {config.eurmtl_key.get_secret_value()}":
+    if not _machine_authorized():
         return jsonify({"message": "Unauthorized"}), 401
 
     message_uuid = uuid.uuid4().hex
@@ -137,8 +148,7 @@ async def remote_good_assets():
 
 @blueprint.route("/remote/get_mmwb_transaction", methods=["POST"])
 async def remote_get_mmwb_transaction():
-    api_key = request.headers.get("Authorization")
-    if api_key != f"Bearer {config.eurmtl_key.get_secret_value()}":
+    if not _machine_authorized():
         return jsonify({"message": "Unauthorized"}), 401
 
     data = await request.json
@@ -161,8 +171,7 @@ async def remote_get_mmwb_transaction():
 
 @blueprint.route("/remote/add_transaction", methods=["POST"])
 async def remote_add_transaction():
-    api_key = request.headers.get("Authorization")
-    if api_key != f"Bearer {config.eurmtl_key.get_secret_value()}":
+    if not _machine_authorized():
         return jsonify({"message": "Unauthorized"}), 401
 
     data = await request.json
@@ -187,6 +196,33 @@ async def remote_add_transaction():
         ), 201
     else:
         return jsonify({"message": result}), 400
+
+
+@blueprint.route("/remote/d2_channel_post", methods=["POST"])
+async def remote_d2_channel_post():
+    """Webhook от skynet_bot: пост канала совета МТЛА → вопрос D2 в Grist.
+
+    Тело — Message Bot API (дамп aiogram). Отбраковка и правила — в
+    routers/d2_channel_import.py; ошибка Grist падает дальше (500, бот
+    повторит запрос).
+    """
+    if not _machine_authorized():
+        return jsonify({"status": "error", "message": "unauthorized"}), 401
+
+    if (request.content_length or 0) > CHANNEL_POST_MAX_BYTES:
+        return jsonify({"status": "error", "message": "payload too large"}), 413
+
+    # Content-Length может отсутствовать (chunked, тестовый клиент) —
+    # поэтому лимит проверяем ещё и по фактическому телу.
+    body = await request.get_data()
+    if len(body) > CHANNEL_POST_MAX_BYTES:
+        return jsonify({"status": "error", "message": "payload too large"}), 413
+
+    data = await request.get_json(silent=True)
+    try:
+        return jsonify(await import_channel_post(data)), 200
+    except ChannelPostRejected as exc:
+        return jsonify({"status": "error", "message": str(exc)}), 400
 
 
 if __name__ == "__main__":

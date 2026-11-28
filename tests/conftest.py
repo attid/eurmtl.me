@@ -7,6 +7,7 @@ For better organization, fixtures are split into separate modules:
 - fixtures/app.py: Quart application fixtures
 - fixtures/horizon.py: Stellar Horizon mock server
 - fixtures/database.py: SQLite in-memory database fixtures
+- fixtures/d2_stand.py: Grist double of the D2 dev stand over real HTTP
 
 All fixtures are available to tests automatically via pytest's fixture discovery.
 """
@@ -28,6 +29,7 @@ from tests.fixtures.horizon import (
     HorizonMockState,
     get_free_port,
 )
+from tests.fixtures.d2_stand import D2Stand, d2_stand
 
 # Make fixtures available at module level
 __all__ = [
@@ -44,4 +46,6 @@ __all__ = [
     "mock_horizon",
     "HorizonMockState",
     "get_free_port",
+    "D2Stand",
+    "d2_stand",
 ]
