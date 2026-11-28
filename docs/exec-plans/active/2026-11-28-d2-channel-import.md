@@ -132,8 +132,11 @@ Auth — `Authorization: Bearer <EURMTL_KEY>`: ключ уже есть в об�
 - Статус: первая непустая строка начинается с одним из `statuses`, а после
   него конец строки, пробел или следующий тег («✅ #doneish» — не статус);
   иначе `❗️ #active`.
-- Чтение: `#first_reading` / `#second_reading` / `#third_reading` в первой
-  непустой строке → 1 / 2 / 3.
+- Чтение: тег первой непустой строки из `reading_tags` орги (orgs_config):
+  `#first_reading` / `#second_reading` / `#decision` → 1 / 2 / 3 (в МТЛА
+  третье чтение — `#decision`, тега `#third_reading` в канале нет; решение
+  владельца 2026-11-28, план `2026-11-28-d2-reading-tags.md`); легаси
+  `#third_reading` тоже → 3.
 
 Нумерация (правило после калибровки):
 

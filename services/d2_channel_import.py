@@ -16,6 +16,8 @@ import re
 from dataclasses import dataclass
 from datetime import datetime
 
+from other import orgs_config
+
 DEFAULT_STATUS = "❗️ #active"  # из routers.decision.statuses, проверяется тестом
 TITLE_MAX_LEN = 200
 NUMBER_SCAN_LINES = 3
@@ -45,8 +47,11 @@ _NUMBER_LINE_RE = re.compile(
     r"^\s*(?:(?:вопрос|question)\s*:?\s*(?:[№#]\s*)?|[№#]\s*)(\d{1,5})\s*[:.\-–—)]?\s*(.*)$",
     re.IGNORECASE,
 )
-_READING_TAGS = {"first": 1, "second": 2, "third": 3}
-_READING_TAG_RE = re.compile(r"#(first|second|third)_reading\b", re.IGNORECASE)
+# Тег чтения — любой «#слово» первой строки; тегам чтений орги он равен только
+# через orgs_config (`reading_tags`: в МТЛА третье чтение — «decision»). Плюс
+# легаси «third_reading»: пост со старым тегом не должен потеряться.
+_READING_TAG_RE = re.compile(r"#([a-z_]+)\b", re.IGNORECASE)
+_LEGACY_READING_TAGS = {"third_reading": 3}
 # Блочные теги, которые нельзя заворачивать в <p>.
 _BLOCK_TAGS = ("<pre", "<blockquote")
 _PRE_SPLIT_RE = re.compile(r"(<pre\b.*?</pre>)", re.IGNORECASE | re.DOTALL)
@@ -266,10 +271,21 @@ def detect_status(text: str, statuses) -> str:
     return DEFAULT_STATUS
 
 
-def detect_reading(text: str) -> int | None:
-    """Чтение из тега `#first/second/third_reading` в первой непустой строке."""
-    match = _READING_TAG_RE.search(_first_line(text))
-    return _READING_TAGS[match.group(1).lower()] if match else None
+def detect_reading(text: str, org: str) -> int | None:
+    """Чтение из тега первой непустой строки.
+
+    Теги чтений — из конфига орги (`reading_tags`: в МТЛА «#decision» —
+    третье чтение), плюс легаси «#third_reading». Теги статуса (#done, #next)
+    и посторонние (#technical) чтением не считаются. Нет тега — None."""
+    org_obj = next((o for o in orgs_config.ORGS if o.name == org), None)
+    for match in _READING_TAG_RE.finditer(_first_line(text)):
+        tag = match.group(1).lower()
+        reading = org_obj.reading_of_tag(tag) if org_obj else None
+        if reading is None:
+            reading = _LEGACY_READING_TAGS.get(tag)
+        if reading is not None:
+            return reading
+    return None
 
 
 def number_floor(next_number: int) -> int:
@@ -381,7 +397,7 @@ def plan_import(
         return ImportIgnored(IGNORED_DUPLICATE_LINK)
 
     status = detect_status(text, statuses)
-    tagged = detect_reading(text)
+    tagged = detect_reading(text, org)
     number, title = parse_number(text, next_number)
     if number is None:
         number, title = next_number, _fallback_title(text, status)

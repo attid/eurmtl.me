@@ -133,13 +133,16 @@ def test_rich_prefix_no_auto_topic_line():
         assert all("Вопрос" not in t for t in texts)
 
 
+@pytest.mark.parametrize("org", ["MTLA", "RELY"])
 @pytest.mark.parametrize(
-    "reading,tag",
-    [(2, "#second_reading"), (3, "#third_reading")],
+    ("reading", "tag"),
+    [(2, "#second_reading"), (3, "#decision")],
 )
-def test_rich_prefix_reading_tags(reading, tag):
-    """Тег чтения в prefix-формате для чтений 2/3 (ревью аги, круг 3)."""
-    blocks = _d2_rich_blocks("❗️ #active", "<p>Тело</p>", org="MTLA", reading=reading)
+def test_rich_prefix_reading_tags(org, reading, tag):
+    """Тег чтения в prefix-формате для чтений 2/3 (ревью аги, круг 3). Третье
+    чтение МТЛА и RELY — #decision: тега third_reading в канале нет
+    (решение владельца 2026-11-28)."""
+    blocks = _d2_rich_blocks("❗️ #active", "<p>Тело</p>", org=org, reading=reading)
     assert _texts(blocks)[0] == f"❗️ #active {tag}"
 
 
@@ -244,7 +247,7 @@ def test_post_html_body_is_verbatim():
         "✅ #done", body, org="MTLA", reading=3, uuid_url="abc", username="@u"
     )
     assert html == (
-        "<p><b>✅ #done #third_reading</b></p>"
+        "<p><b>✅ #done #decision</b></p>"
         + body
         + f'<p>---</p><p>-</p><p><a href="{_d2_base_url()}/d/abc">Открыть на eurmtl.me</a></p>'
         "<p>Added by @u</p>"

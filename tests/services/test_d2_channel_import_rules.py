@@ -199,14 +199,41 @@ def test_detect_status(text, status):
     ("text", "reading"),
     [
         ("☑️ #next #first_reading", 1),
-        ("✅ #done #THIRD_READING", 3),
+        ("☑️ #next #second_reading", 2),
+        ("✅ #done #THIRD_READING", 3),  # легаси-тег: пост со старым тегом не теряем
+        ("✅ #done #decision", 3),  # в МТЛА третье чтение — #decision
+        ("✅ #done #declined #decision", 3),
+        ("☑️ #next #decision #technical", 3),  # посторонний тег не мешает
+        ("☑️ #next #technical", None),  # посторонний тег — не чтение
         ("✅ #done #fourth_reading", None),
         ("✅ #done\n#second_reading во второй строке", None),
         ("✅ #done #first_readings", None),
     ],
 )
 def test_detect_reading(text, reading):
-    assert detect_reading(text) == reading
+    assert detect_reading(text, "MTLA") == reading
+
+
+def test_detect_reading_tags_belong_to_their_org():
+    """#decision — тег МТЛА и RELY; для suffix-орги это посторонний тег."""
+    assert detect_reading("✅ #done #decision", "RELY") == 3
+    assert detect_reading("✅ #done #decision", "PFM") is None
+
+
+def test_plan_decision_tag_is_third_reading_even_with_free_second_slot():
+    """Раньше тег #decision не знали, и ручное решение приклеивалось первым
+    свободным слотом — вторым чтением, если второе чтение ещё не в Grist."""
+    questions = [_question(346, id_=7, reading=1)]
+    rows = [_reading(7, 1, "https://t.me/c/2042260878/900")]
+
+    plan = _plan("✅ #done #decision\n\nВопрос 346: Тема", questions, rows)
+
+    assert (plan.action, plan.number, plan.reading, plan.question_reading) == (
+        ACTION_NEW_READING,
+        346,
+        3,
+        3,
+    )
 
 
 @pytest.mark.parametrize(
@@ -378,11 +405,12 @@ def test_plan_other_post_link_is_not_a_duplicate():
 
 
 def test_plan_free_number_creates_new_question():
+    """Номер свободен — новый вопрос; чтение — по тегу: #decision — третье."""
     plan = _plan("✅ #done #decision\n\nВопрос 347: О переводе\n\nТекст")
 
     assert plan == ImportPlan(
         action=ACTION_NEW_QUESTION,
-        reading=1,
+        reading=3,
         status="✅ #done",
         number=347,
         title="О переводе",
