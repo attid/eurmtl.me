@@ -380,11 +380,12 @@ async def test_add_without_session_redirects_to_workspace_picker(client):
 @pytest.mark.asyncio
 async def test_question_screen_anonymous_nonexistent_404(client):
     """Аноним с ссылкой на НЕСУЩЕСТВУЮЩИЙ uuid — прежний 404 (существование
-    не палим; существующие uuid аноним читает — test_d2_anon_view)."""
+    не палим; существующие uuid аноним читает — test_d2_anon_view). Страница
+    с дорогой назад вместо голой строки (план 2026-11-28-d2-not-found-page)."""
     response = await client.get(f"/d2/{'f' * 32}")
     assert response.status_code == 404
     body = await response.get_data(as_text=True)
-    assert "Decision not exist" in body
+    assert "Вопрос не найден" in body and "На главную" in body
 
 
 @pytest.mark.asyncio

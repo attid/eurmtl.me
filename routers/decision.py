@@ -640,6 +640,17 @@ async def _org_names() -> list[str]:
     return sorted(await _user_visible_orgs())
 
 
+async def _d2_not_found(method: str):
+    """404 для /d2/<uuid>: несуществующий и чужой вопрос неотличимы.
+    GET — страница с шапкой сайта и дорогой назад (голая строка была
+    тупиком); POST — как раньше, текст (его читает только форма)."""
+    if method == "GET":
+        return await render_template(
+            "d2_not_found.html", **await _d2_workspace_context()
+        ), 404
+    return "Decision not exist =(", 404
+
+
 @blueprint.route("/d2/<question_uuid>", methods=("GET", "POST"))
 async def cmd_d2_show(question_uuid):
     # Read-only по ссылке (решение владельца 2026-11-05, вариант B):
@@ -651,11 +662,11 @@ async def cmd_d2_show(question_uuid):
     anon = await _session_user_telegram_id() is None
     data_row, question = await _find_question_row(question_uuid)
     if data_row is None or question is None:
-        return "Decision not exist =(", 404
+        return await _d2_not_found(request.method)
     org = question.get("ORG") or DEFAULT_ORG_NAME
     if not anon and not await _org_visible(org):
         # Чужая организация — как несуществующая, существование не палить.
-        return "Decision not exist =(", 404
+        return await _d2_not_found(request.method)
     readonly_view = anon
     # return_to после всех гейтов и только для GET: битая/чужая ссылка не
     # должна подменять точку возврата после логина.
