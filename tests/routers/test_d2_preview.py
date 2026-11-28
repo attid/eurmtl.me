@@ -93,6 +93,28 @@ async def test_suffix_org_header_is_status_only(client, d2_stand):
     assert _post_only(html).startswith("<p><b>❗️ #active</b></p>" + BODY)
 
 
+async def test_tags_from_form_go_to_status_line(client, d2_stand):
+    """Хештеги формы — в конец строки статуса после тега чтения; «#» можно
+    не писать. Для существующего чтения — тоже из формы: с ними «Сохранить и
+    обновить в Telegram» соберёт пост. Недопустимый тег — 400."""
+    await _login(client, org="MTLA")
+
+    status, html = await _preview(client, tags="#membership technical")
+    assert status == 200
+    assert _post_only(html).startswith(
+        "<p><b>☑️ #next #second_reading #membership #technical</b></p>"
+    )
+
+    status, html = await _preview(
+        client, uuid=PFM_R1_UUID, reading="", tags="#technical"
+    )
+    assert status == 200
+    assert _post_only(html).startswith("<p><b>☑️ #next #technical</b></p>")
+
+    status, html = await _preview(client, tags="te-st")
+    assert (status, html) == (400, "Хештег «te-st» не подходит.")
+
+
 async def test_draft_is_marked_as_not_published(client, d2_stand):
     """«Сохранить как черновик»: пометка, пост всё равно показываем."""
     await _login(client)

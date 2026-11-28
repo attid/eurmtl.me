@@ -40,6 +40,7 @@ _D2_SCHEMAS: dict[str, set[str]] = {
         "EXTRA",
         "CREATED_BY",
         "CREATED_AT",
+        "TAGS",
     },
     "D2_QUESTION_TEMPLATES": {"TITLE", "BODY", "ORG"},
     "D2_IMAGES": {"FILE", "ORG", "UPLOADED_BY", "CREATED_AT"},

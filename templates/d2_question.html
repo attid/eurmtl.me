@@ -218,6 +218,21 @@
                 </select>
             </div>
 
+            <div class="col-12 mb-3">
+                {# Хештеги — в конец строки статуса поста после тега чтения; хранятся
+                   в D2_QUESTION_DATA.TAGS. Подсказки — теги вопросов этого
+                   воркспейса (d2-tags план, решение владельца 2026-11-28). #}
+                <label for="tags" class="form-label">Хештеги
+                    <span class="text-secondary fw-normal">(через пробел, добавляются в строку статуса в посте)</span>
+                </label>
+                <input type="text" id="tags" name="tags" class="form-control" list="d2-tag-hints"
+                       value="{{ tags }}" autocomplete="off" placeholder="#technical"
+                       {% if disable_fields %}disabled{% endif %}>
+                <datalist id="d2-tag-hints">
+                    {% for tag in tag_hints %}<option value="{{ tag }}"></option>{% endfor %}
+                </datalist>
+            </div>
+
             <div class="card col-12 mb-3 h-auto overflow-hidden">
                 <div class="card-body">
                     <input type="hidden" name="inquiry" id="inquiry">

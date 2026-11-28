@@ -263,3 +263,45 @@ def test_rich_blocks_are_exactly_converted_post_html():
         _d2_rich_blocks("✅ #done", "<p>Тело</p>", **kwargs)
         == html_to_rich_message(html, _d2_base_url())["blocks"]
     )
+
+
+# --- Хештеги поста (колонка TAGS): конец строки статуса после тега чтения. ---
+
+
+@pytest.mark.parametrize(
+    ("org", "header"),
+    [
+        ("MTLA", "<p><b>✅ #done #decision #membership #technical</b></p>"),
+        ("RELY", "<p><b>✅ #done #decision #membership #technical</b></p>"),
+        ("PFM", "<p><b>❗️ #active #membership #technical</b></p>"),
+    ],
+)
+def test_post_html_tags_follow_status_and_reading_tag(org, header):
+    html = _d2_post_html(
+        "✅ #done" if org != "PFM" else "❗️ #active",
+        "<p>Тело</p>",
+        org=org,
+        reading=3,
+        tags=("#membership", "#technical"),
+    )
+    assert html.startswith(header + "<p>Тело</p><p>---</p><p>-</p>")
+
+
+def test_post_html_without_tags_unchanged():
+    assert _d2_post_html(
+        "❗️ #active", "<p>Т</p>", org="MTLA", reading=1, tags=()
+    ).startswith("<p><b>❗️ #active #first_reading</b></p>")
+
+
+def test_legacy_text_gets_tags_in_status_line():
+    text = get_full_text(
+        "❗️ #active", "<p>Т</p>", LINKS, "abc", "@u", 1, tags=("#technical",)
+    )
+    assert text.startswith("❗️ #active #technical<br>")
+
+
+def test_rich_blocks_carry_tags():
+    blocks = _d2_rich_blocks(
+        "✅ #done", "<p>Тело</p>", org="MTLA", reading=3, tags=("#membership",)
+    )
+    assert _texts(blocks)[0] == "✅ #done #decision #membership"
