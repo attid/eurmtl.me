@@ -183,6 +183,7 @@ async def test_mcp_initialize_and_tools_list(client, secretary_token):
         "d2_get_question",
         "d2_create_draft",
         "d2_update_draft",
+        "d2_preview",
     }
     # Контракт формата body для агентов: <p> для абзацев, обязательные разделы.
     # Регресс: агенты писали plain-текст с \n — BODY рендерится как HTML,
