@@ -98,26 +98,65 @@ async def _d2_edit_allowed(tg_id: int, org: str) -> bool:
     return org in set(await user_org_names(tg_id))
 
 
+# --------------------------------------------------------- Хештеги поста
+
+TAGS_DESC = (
+    "Хештеги поста одной строкой через пробел: «#technical membership» "
+    "(«#» можно не писать); буквы, цифры и «_», до 32 символов на тег, до 5 "
+    "тегов. Уходят в конец строки статуса поста — после тега чтения, если "
+    "он есть у орги, иначе сразу после статуса. "
+    "Рекомендуется брать уже существующие теги (tags в d2_list_orgs, "
+    "d2_list_questions и d2_get_question), новые создавать не рекомендуется."
+)
+
+
+def _tags_arg(args: dict) -> list[str] | None:
+    """Аргумент tags → список тегов (правила и текст ошибки — как в вебе,
+    routers.decision.parse_tags). None — аргумента нет: create пишет пусто,
+    update не трогает, preview берёт теги строки."""
+    from routers.decision import TAG_MAX_COUNT, TAG_MAX_LEN, TagError, parse_tags
+
+    if args.get("tags") is None:
+        return None
+    try:
+        return parse_tags(str(args["tags"]))
+    except TagError as e:
+        raise ToolError(
+            f"Хештег «{e}» не подходит: буквы, цифры и «_», "
+            f"до {TAG_MAX_LEN} символов, до {TAG_MAX_COUNT} тегов."
+        )
+
+
 # ----------------------------------------------------------------- Tools
 
 
 async def tool_d2_list_orgs(args: dict, tg_id: int, username: str) -> dict:
     from other import orgs_config
+    from routers.decision import _org_tag_hints
 
     visible = await _identity_orgs(tg_id)
-    return {
-        "orgs": [
-            {"name": org.name, "can_edit": True}
-            for org in orgs_config.ORGS
-            if org.name in visible
-        ]
-    }
+    orgs = []
+    for org in orgs_config.ORGS:
+        if org.name not in visible:
+            continue
+        # Теги вопросов орги — тот же список, что подсказки поля в вебе:
+        # агент видит существующие теги и не плодит новые.
+        orgs.append(
+            {
+                "name": org.name,
+                "can_edit": True,
+                "tags": await _org_tag_hints(org.name),
+            }
+        )
+    return {"orgs": orgs}
 
 
 async def tool_d2_list_questions(args: dict, tg_id: int, username: str) -> dict:
     org = str(args.get("org") or "")
     if not await _d2_edit_allowed(tg_id, org):
         raise ToolError(f"org '{org}' недоступна")
+    from routers.decision import tags_from_cell
+
     questions, question_data = await _load_question_tables()
 
     data_by_qid: dict[int, list] = {}
@@ -142,6 +181,7 @@ async def tool_d2_list_questions(args: dict, tg_id: int, username: str) -> dict:
                 "title": q.get("TITLE") or "",
                 "uuid": last.get("UUID") or "",
                 "status": last.get("STATUS") or "",
+                "tags": tags_from_cell(last.get("TAGS")),
                 "is_draft": not (last.get("TELEGRAM_LINK") or ""),
                 "readings": [(_readings_int(r) or 0) for r in readings],
             }
@@ -178,6 +218,8 @@ async def tool_d2_get_question(args: dict, tg_id: int, username: str) -> dict:
     if not await _d2_edit_allowed(tg_id, org):
         # Существование чужого вопроса не палим (как decision.py:565).
         raise ToolError(f"вопрос с uuid '{uuid_}' не найден")
+    from routers.decision import tags_from_cell
+
     # Все чтения вопроса (как readings_nav в вебе, decision.py:573-580):
     # при смене reading веб создаёт новую строку с новым UUID, старая остаётся.
     rows = [r for r in question_data if str(r.get("QUESTION_ID")) == str(qid)]
@@ -192,6 +234,7 @@ async def tool_d2_get_question(args: dict, tg_id: int, username: str) -> dict:
                 "reading": _readings_int(r),
                 "body": r.get("BODY") or "",
                 "status": r.get("STATUS") or "",
+                "tags": tags_from_cell(r.get("TAGS")),
                 "created_by": r.get("CREATED_BY") or "",
                 "created_at": r.get("CREATED_AT") or "",
                 "telegram_link": r.get("TELEGRAM_LINK") or "",
@@ -212,7 +255,7 @@ async def tool_d2_create_draft(args: dict, tg_id: int, username: str) -> dict:
         raise ToolError(f"org '{org}' недоступна")
 
     from other.grist_tools import grist_manager, MTLGrist
-    from routers.decision import _org_next_number, _org_readings
+    from routers.decision import _org_next_number, _org_readings, tags_cell
 
     questions, question_data = await _load_question_tables()
 
@@ -245,6 +288,7 @@ async def tool_d2_create_draft(args: dict, tg_id: int, username: str) -> dict:
         raise ToolError(
             f"reading {reading} вне диапазона org '{org}' (max={max_reading})"
         )
+    tags = _tags_arg(args) or []
 
     created_by = "@" + username
     await grist_manager.post_data(
@@ -289,6 +333,7 @@ async def tool_d2_create_draft(args: dict, tg_id: int, username: str) -> dict:
                         "BODY": body,
                         "EXTRA": "",
                         "STATUS": "❗️ #active",
+                        "TAGS": tags_cell(tags),
                         "CREATED_BY": created_by,
                         "CREATED_AT": datetime.now().isoformat(),
                     }
@@ -341,6 +386,12 @@ async def tool_d2_update_draft(args: dict, tg_id: int, username: str) -> dict:
                 f"недопустимый статус '{st}', разрешены: {', '.join(statuses)}"
             )
         fields["STATUS"] = st
+    tags = _tags_arg(args)
+    if tags is not None:
+        # «» убирает теги (как пустое поле в вебе), null — не трогает.
+        from routers.decision import tags_cell
+
+        fields["TAGS"] = tags_cell(tags)
     clean_title = (
         str(args["title"]).strip()
         if ("title" in args and args["title"] is not None)
@@ -369,20 +420,134 @@ async def tool_d2_update_draft(args: dict, tg_id: int, username: str) -> dict:
     return {"uuid": uuid_, "updated": updated}
 
 
+async def tool_d2_preview(args: dict, tg_id: int, username: str) -> dict:
+    """Предпросмотр поста: HTML в том виде, в каком его соберёт публикация
+    (_d2_post_html — тот же источник, что веб /d2/preview). Ничего не пишет:
+    ни Grist, ни Telegram. Режимы — как в вебе: uuid — существующее чтение
+    (тело, статус, чтение и теги строки, если не переопределены; в подвале —
+    ссылки других чтений; иное reading — как новое чтение); без uuid — новый
+    вопрос (org, body обязательны)."""
+    from routers.decision import (
+        PREVIEW_UUID_PLACEHOLDER,
+        _d2_post_html,
+        _org_readings,
+        _question_links,
+        _readings_int,
+        _row_is_published,
+        statuses,
+        tags_from_cell,
+    )
+
+    status_arg = str(args["status"]) if args.get("status") is not None else None
+    if status_arg is not None and status_arg not in statuses:
+        raise ToolError(
+            f"недопустимый статус '{status_arg}', разрешены: {', '.join(statuses)}"
+        )
+    links_url = (None, None, None)
+    preview_uuid = PREVIEW_UUID_PLACEHOLDER
+    author = "@" + username
+    is_draft = True
+    same_reading = False
+
+    uuid_ = str(args.get("uuid") or "").strip()
+    if uuid_:
+        questions, question_data = await _load_question_tables()
+        row = next((r for r in question_data if r.get("UUID") == uuid_), None)
+        question = next(
+            (
+                q
+                for q in questions
+                if row is not None and str(q.get("id")) == str(row.get("QUESTION_ID"))
+            ),
+            None,
+        )
+        if row is None or question is None:
+            raise ToolError(f"чтение с uuid '{uuid_}' не найдено")
+        org = _question_org(question)
+        if not await _d2_edit_allowed(tg_id, org):
+            # Существование чужого вопроса не палим (как decision.py:565).
+            raise ToolError(f"чтение с uuid '{uuid_}' не найдено")
+        links_url = _question_links(question["id"], question_data)
+        body = (
+            str(args["body"]) if args.get("body") is not None else row.get("BODY") or ""
+        )
+        status = status_arg if status_arg is not None else row.get("STATUS") or ""
+        tags = _tags_arg(args)
+        if tags is None:
+            # Теги строки — с ними «Опубликовать» соберёт пост (она форму не шлёт).
+            tags = tags_from_cell(row.get("TAGS"))
+        row_reading = _readings_int(row) or 1
+        raw_reading = args.get("reading")
+        if raw_reading is None:
+            reading = row_reading
+        else:
+            try:
+                reading = int(raw_reading)
+            except (TypeError, ValueError):
+                raise ToolError(
+                    f"'reading' должен быть целым числом, получено: {raw_reading!r}"
+                )
+        same_reading = reading == row_reading
+        if same_reading:
+            # Правка того же чтения: ссылка и автор — как у поста.
+            preview_uuid = uuid_
+            author = row.get("CREATED_BY") or ""
+            is_draft = not _row_is_published(row)
+    else:
+        org = str(args.get("org") or "")
+        body = str(args.get("body") or "")
+        if not body:
+            raise ToolError("поле 'body' обязательно")
+        if not await _d2_edit_allowed(tg_id, org):
+            raise ToolError(f"org '{org}' недоступна")
+        status = status_arg or "❗️ #active"
+        tags = _tags_arg(args) or []
+        raw_reading = args.get("reading")
+        try:
+            reading = 1 if raw_reading is None else int(raw_reading)
+        except (TypeError, ValueError):
+            raise ToolError(
+                f"'reading' должен быть целым числом, получено: {raw_reading!r}"
+            )
+
+    max_reading = _org_readings(org) or 1
+    if not same_reading and not 1 <= reading <= max_reading:
+        raise ToolError(
+            f"reading {reading} вне диапазона org '{org}' (max={max_reading})"
+        )
+    html = _d2_post_html(
+        status,
+        body,
+        org=org,
+        reading=reading,
+        links_url=links_url,
+        uuid_url=preview_uuid,
+        username=author,
+        tags=tags,
+    )
+    logger.info(
+        f"MCP d2_preview: uuid={uuid_ or '-'} [{org}] by @{username} (tg_id={tg_id})"
+    )
+    return {"html": html, "is_draft": is_draft}
+
+
 # ------------------------------------------------------------- Реестр
 
 TOOLS_LIST = [
     (
         "d2_list_orgs",
         "Организации (воркспейсы), доступные владельцу токена. Вызывай первым, "
-        "чтобы узнать допустимые значения параметра org остальных tools.",
+        "чтобы узнать допустимые значения параметра org остальных tools. "
+        "tags — хештеги, уже используемые в вопросах орги (по частоте): "
+        "рекомендуется брать их, а не создавать новые.",
         {"type": "object", "properties": {}, "required": []},
         tool_d2_list_orgs,
     ),
     (
         "d2_list_questions",
-        "Список вопросов организации: номер, тема, статус, черновик ли, "
-        "чтения. Черновик — вопрос без публикации в Telegram.",
+        "Список вопросов организации: номер, тема, статус, хештеги последнего "
+        "чтения, черновик ли, чтения. Черновик — вопрос без публикации в "
+        "Telegram.",
         {
             "type": "object",
             "properties": {
@@ -398,8 +563,8 @@ TOOLS_LIST = [
     (
         "d2_get_question",
         "Полные данные вопроса по uuid (uuid из d2_list_questions): все "
-        "чтения с телом (HTML), статусами, автором. UUID последнего чтения "
-        "нужен для d2_update_draft.",
+        "чтения с телом (HTML), статусами, хештегами, автором. UUID "
+        "последнего чтения нужен для d2_update_draft.",
         {
             "type": "object",
             "properties": {
@@ -418,7 +583,9 @@ TOOLS_LIST = [
         "<p><b>Обоснование:</b> ...</p> (обязательны), при необходимости "
         "<p><b>Примечание:</b> ...</p> и <p><b>Имплементация:</b> ...</p>. "
         "number — необязательно (по умолчанию следующий "
-        "свободный); reading — необязательно (по умолчанию 1). Возвращает uuid.",
+        "свободный); reading — необязательно (по умолчанию 1); tags — "
+        "необязательно (хештеги поста). Как будет выглядеть пост — d2_preview. "
+        "Возвращает uuid.",
         {
             "type": "object",
             "properties": {
@@ -432,6 +599,7 @@ TOOLS_LIST = [
                 },
                 "number": {"type": "integer"},
                 "reading": {"type": "integer"},
+                "tags": {"type": "string", "description": TAGS_DESC},
             },
             "required": ["org", "title", "body"],
         },
@@ -440,9 +608,10 @@ TOOLS_LIST = [
     (
         "d2_update_draft",
         "Править черновик по uuid: title (тема), body (HTML, абзацы "
-        "<p>...</p> — как в d2_create_draft), status. "
-        "status — ровно одна из строк: '❗️ #active', '☑️ #next', '✅ #done', "
-        "'🔂 #resign', '‼️ #control', '🔇 #canceled' (с эмодзи, как написано). "
+        "<p>...</p> — как в d2_create_draft), status, tags (пустая строка "
+        "убирает теги). status — ровно одна из строк: '❗️ #active', '☑️ #next', "
+        "'✅ #done', '🔂 #resign', '‼️ #control', '🔇 #canceled' (с эмодзи, как "
+        "написано). Как будет выглядеть пост после правки — d2_preview. "
         "Опубликованные чтения не правятся.",
         {
             "type": "object",
@@ -466,10 +635,56 @@ TOOLS_LIST = [
                         "🔇 #canceled",
                     ],
                 },
+                "tags": {"type": "string", "description": TAGS_DESC},
             },
             "required": ["uuid"],
         },
         tool_d2_update_draft,
+    ),
+    (
+        "d2_preview",
+        "Предпросмотр поста — HTML в том виде, в каком его соберёт публикация "
+        "в Telegram. Ничего не пишет. Два режима: новый вопрос — org, body "
+        "(обязательны), необязательные status (по умолчанию '❗️ #active'), "
+        "reading (по умолчанию 1), tags; существующий вопрос — uuid: берёт "
+        "тело, статус, чтение и теги строки (можно переопределить теми же "
+        "полями; другое reading — как новое чтение), в подвале — ссылки "
+        "других чтений. Возвращает html и is_draft.",
+        {
+            "type": "object",
+            "properties": {
+                "uuid": {
+                    "type": "string",
+                    "description": "UUID чтения существующего вопроса "
+                    "(из d2_list_questions)",
+                },
+                "org": {
+                    "type": "string",
+                    "description": "имя организации из d2_list_orgs — для нового вопроса",
+                },
+                "body": {
+                    "type": "string",
+                    "description": "HTML; каждый абзац в своём <p>...</p> "
+                    "(plain \\n не визуализируются). Разделы как в "
+                    "d2_create_draft.",
+                },
+                "status": {
+                    "type": "string",
+                    "enum": [
+                        "❗️ #active",
+                        "☑️ #next",
+                        "✅ #done",
+                        "🔂 #resign",
+                        "‼️ #control",
+                        "🔇 #canceled",
+                    ],
+                },
+                "reading": {"type": "integer"},
+                "tags": {"type": "string", "description": TAGS_DESC},
+            },
+            "required": [],
+        },
+        tool_d2_preview,
     ),
 ]
 
