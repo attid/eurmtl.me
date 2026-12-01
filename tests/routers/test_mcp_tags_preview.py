@@ -5,7 +5,6 @@ Grist — настоящий двойник стенда по HTTP (d2_stand), �
 не зовётся: черновики и предпросмотр канал не трогают.
 """
 
-import contextlib
 import json
 
 import pytest
@@ -23,21 +22,6 @@ PFM_R1_UUID = (
 PFM_R1_LINK = "https://t.me/c/1863399780/100"
 PFM_R2_LINK = "https://t.me/c/1863399780/101"
 BODY = "<p><b>Вопрос 1: Тема</b></p><p>Тело</p>"
-
-
-@pytest_asyncio.fixture(autouse=True)
-async def _fresh_grist_session():
-    """Сессия aiohttp у grist_manager одна на процесс и привязана к loop
-    теста, где её создали. Тесты без d2_stand (он закрывает сессию в
-    teardown) оставляют её «мёртвой» — первый запрос к двойнику падал бы с
-    «Event loop is closed». Сбрасываем: двойник получает сессию этого loop,
-    d2_stand закроет её в teardown."""
-    manager = grist_manager.session_manager
-    stale, manager.session = manager.session, None
-    if stale is not None and not stale.closed:
-        # Закрыть не выйдет: transport зовёт закрытый loop.
-        with contextlib.suppress(RuntimeError):
-            await stale.close()
 
 
 @pytest_asyncio.fixture
@@ -74,7 +58,7 @@ async def _call(client, token, name, arguments):
     return False, json.loads(text)
 
 
-async def _add_reading(org, number, uuid, tags):
+async def _add_reading(org, number, uuid, tags, reading=1):
     await grist_manager.post_data(
         MTLGrist.QUESTIONS,
         {
@@ -96,7 +80,7 @@ async def _add_reading(org, number, uuid, tags):
                 {
                     "fields": {
                         "QUESTION_ID": question_id,
-                        "READING": 1,
+                        "READING": reading,
                         "UUID": uuid,
                         "BODY": "<p>Т</p>",
                         "STATUS": "☑️ #next",
@@ -428,3 +412,43 @@ async def test_preview_org_without_readings(client, d2_stand, secretary_token):
             client, secretary_token, "d2_preview", arguments
         )
         assert is_error != ok, (reading, payload)
+
+
+@pytest.mark.asyncio
+async def test_tags_must_be_a_string(client, d2_stand, secretary_token):
+    """Схема объявляет строку: число не становится тегом «#123», список — не
+    невнятной ошибкой про «['#a',»; ничего не пишется."""
+    uuid = await _create_mtl_draft(client, secretary_token, "#technical")
+    before = _snapshot(d2_stand)
+
+    for name, arguments in (
+        ("d2_create_draft", {"org": "MTLA", "title": "Т", "body": BODY, "tags": 123}),
+        (
+            "d2_create_draft",
+            {"org": "MTLA", "title": "Т", "body": BODY, "tags": ["#a"]},
+        ),
+        ("d2_update_draft", {"uuid": uuid, "tags": True}),
+        ("d2_preview", {"org": "MTLA", "body": BODY, "tags": ["#a", "#b"]}),
+    ):
+        is_error, text = await _call(client, secretary_token, name, arguments)
+        assert is_error and text == "поле 'tags' должно быть строкой", (name, arguments)
+    assert _snapshot(d2_stand) == before
+
+
+@pytest.mark.asyncio
+async def test_string_float_reading_is_a_number(client, d2_stand, secretary_token):
+    """Grist отдаёт числовые и строковыми float («1.0»): tools понимают как
+    веб (тот же _readings_int), чтение не теряется."""
+    uuid = "f" * 31 + "1"
+    await _add_reading("MTLA", 1, uuid, "#technical", reading="1.0")
+
+    is_error, payload = await _call(
+        client, secretary_token, "d2_get_question", {"uuid": uuid}
+    )
+    assert not is_error
+    assert payload["readings"][0]["reading"] == 1
+    is_error, payload = await _call(
+        client, secretary_token, "d2_list_questions", {"org": "MTLA"}
+    )
+    assert not is_error
+    assert next(q for q in payload["questions"] if q["uuid"] == uuid)["readings"] == [1]
