@@ -57,13 +57,6 @@ def _invalidate_cache() -> None:
     _d2_invalidate_cache()
 
 
-def _readings_int(row) -> int | None:
-    try:
-        return int(row.get("READING"))
-    except (TypeError, ValueError):
-        return None
-
-
 def _question_org(q: dict) -> str:
     return q.get("ORG") or DEFAULT_ORG_NAME
 
@@ -116,10 +109,15 @@ def _tags_arg(args: dict) -> list[str] | None:
     update не трогает, preview берёт теги строки."""
     from routers.decision import TAG_MAX_COUNT, TAG_MAX_LEN, TagError, parse_tags
 
-    if args.get("tags") is None:
+    raw = args.get("tags")
+    if raw is None:
         return None
+    if not isinstance(raw, str):
+        # Схема объявляет строку: число молча стало бы тегом «#123», список —
+        # невнятной ошибкой про «['#a',».
+        raise ToolError("поле 'tags' должно быть строкой")
     try:
-        return parse_tags(str(args["tags"]))
+        return parse_tags(raw)
     except TagError as e:
         raise ToolError(
             f"Хештег «{e}» не подходит: буквы, цифры и «_», "
@@ -155,7 +153,7 @@ async def tool_d2_list_questions(args: dict, tg_id: int, username: str) -> dict:
     org = str(args.get("org") or "")
     if not await _d2_edit_allowed(tg_id, org):
         raise ToolError(f"org '{org}' недоступна")
-    from routers.decision import tags_from_cell
+    from routers.decision import _readings_int, tags_from_cell
 
     questions, question_data = await _load_question_tables()
 
@@ -218,7 +216,7 @@ async def tool_d2_get_question(args: dict, tg_id: int, username: str) -> dict:
     if not await _d2_edit_allowed(tg_id, org):
         # Существование чужого вопроса не палим (как decision.py:565).
         raise ToolError(f"вопрос с uuid '{uuid_}' не найден")
-    from routers.decision import tags_from_cell
+    from routers.decision import _readings_int, tags_from_cell
 
     # Все чтения вопроса (как readings_nav в вебе, decision.py:573-580):
     # при смене reading веб создаёт новую строку с новым UUID, старая остаётся.

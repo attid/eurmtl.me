@@ -12,6 +12,7 @@
 """
 
 import asyncio
+import contextlib
 import time
 from pathlib import Path
 
@@ -104,6 +105,16 @@ async def d2_stand():
         _TABLES.pop(stand.doc_id, None)  # чистый двойник для детерминизма
         load_seed(str(SEED_PATH))
         _clear_caches()
+        # Сессия aiohttp у grist_manager одна на процесс и привязана к loop
+        # теста, где её создали. Тесты без этого фикстура её не закрывают —
+        # «мёртвая» сессия ломала бы первый запрос к двойнику («Event loop
+        # is closed»). Сбрасываем; закроем в teardown, пока loop жив.
+        stale = grist_manager.session_manager.session
+        grist_manager.session_manager.session = None
+        if stale is not None and not stale.closed:
+            # Закрыть её не выйдет: transport зовёт закрытый loop.
+            with contextlib.suppress(RuntimeError):
+                await stale.close()
         yield stand
     finally:
         for name, base_url in saved_base_urls.items():
