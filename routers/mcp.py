@@ -6,15 +6,29 @@ Stateless: один POST = один вызов (initialize / tools/list / tools/
 """
 
 import json
-import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable
 
 from loguru import logger
 from quart import Blueprint, Response, jsonify, request
 
 from other.grist_tools import DEFAULT_ORG_NAME
+from routers.decision import statuses
 from routers.token import authenticate_bearer, scope_allows
+from services.d2_readings import (
+    AUTO_STATUS_TO,
+    EDIT_WINDOW,
+    SOURCE_MCP,
+    Actor,
+    QuestionOpError,
+    can_open_next_mcp,
+    can_publish_mcp,
+    can_update_mcp,
+    create_question,
+    editable_until,
+    is_owner,
+    publish_reading,
+)
 
 blueprint = Blueprint("mcp", __name__)
 
@@ -59,6 +73,56 @@ def _invalidate_cache() -> None:
 
 def _question_org(q: dict) -> str:
     return q.get("ORG") or DEFAULT_ORG_NAME
+
+
+# --------------------------------------------------------- Лимиты MCP
+
+MCP_PUBLISH_PER_DAY = 4  # новых постов в сутки: новый вопрос или перенос чтения
+MCP_EDIT_PUBLISHED_PER_DAY = 10  # правок опубликованного чтения в сутки
+
+
+class DailyCounter:
+    """Суточный счётчик на владельца токена. В памяти процесса, при ребуте
+    сбрасывается (решение владельца 2026-12-01: ребут раз в месяц, лимит —
+    защита от спама, а не бизнес-правило); сутки по UTC. now — параметр
+    для тестов (смена суток без моков)."""
+
+    def __init__(self) -> None:
+        self._counts: dict[tuple[int, str, str], int] = {}
+
+    @staticmethod
+    def _day(now: datetime | None) -> str:
+        current = (
+            now.astimezone(timezone.utc)
+            if now is not None
+            else datetime.now(timezone.utc)
+        )
+        return current.date().isoformat()
+
+    def used(self, tg_id: int, key: str, now: datetime | None = None) -> int:
+        return self._counts.get((tg_id, key, self._day(now)), 0)
+
+    def take(
+        self, tg_id: int, key: str, limit: int, now: datetime | None = None
+    ) -> bool:
+        """Занять слот, если лимит не исчерпан. Проверка и запись — без await
+        между ними: параллельные вызовы одного токена не обходят лимит."""
+        day = self._day(now)
+        for stale in [k for k in self._counts if k[2] != day]:
+            del self._counts[stale]  # вчерашние не копятся
+        counter = (tg_id, key, day)
+        if self._counts.get(counter, 0) >= limit:
+            return False
+        self._counts[counter] = self._counts.get(counter, 0) + 1
+        return True
+
+    def undo(self, tg_id: int, key: str, now: datetime | None = None) -> None:
+        """Вернуть слот, когда операция не состоялась (Telegram не принял)."""
+        counter = (tg_id, key, self._day(now))
+        self._counts[counter] = max(0, self._counts.get(counter, 0) - 1)
+
+
+mcp_counters = DailyCounter()
 
 
 # ------------------------------------------------------- Права (как в вебе)
@@ -197,36 +261,114 @@ async def tool_d2_list_questions(args: dict, tg_id: int, username: str) -> dict:
     return {"org": org, "questions": result}
 
 
+async def _find_reading(uuid_: str, what: str = "чтение"):
+    """(строка QUESTION_DATA, вопрос, question_data) по UUID чтения."""
+    questions, question_data = await _load_question_tables()
+    row = next((r for r in question_data if r.get("UUID") == uuid_), None)
+    question = next(
+        (
+            q
+            for q in questions
+            if row is not None and str(q.get("id")) == str(row.get("QUESTION_ID"))
+        ),
+        None,
+    )
+    if row is None or question is None:
+        raise ToolError(f"{what} с uuid '{uuid_}' не найдено")
+    return row, question, question_data
+
+
+def _latest_published_reading(question, question_data, exclude_uuid: str) -> int:
+    """Номер наибольшего опубликованного чтения вопроса (0 — нет)."""
+    from routers.decision import _readings_int, _row_is_published
+
+    return max(
+        (
+            _readings_int(r) or 0
+            for r in question_data
+            if str(r.get("QUESTION_ID")) == str(question["id"])
+            and r.get("UUID") != exclude_uuid
+            and _row_is_published(r)
+        ),
+        default=0,
+    )
+
+
+def _publish_blocker(
+    row: dict, question: dict, question_data: list, username: str
+) -> str:
+    """Почему чтение нельзя опубликовать через MCP: not_owner / already_published
+    / reading_past (не старше опубликованного) / '' — можно. Один предикат для
+    d2_get_question (can_publish) и d2_publish — права на слуху и в гейте
+    не расходятся."""
+    from routers.decision import _readings_int
+
+    allowed, reason = can_publish_mcp(row, username)
+    if not allowed:
+        return reason
+    reading = _readings_int(row) or 1
+    latest = _latest_published_reading(
+        question, question_data, exclude_uuid=row.get("UUID") or ""
+    )
+    if reading <= latest:
+        return "reading_past"
+    return ""
+
+
+def _op_error_text(e: QuestionOpError, org: str) -> str:
+    """QuestionOpError сервиса → текст ToolError (как раньше в MCP)."""
+    if e.code == "number_taken":
+        return f"номер {e.details['number']} в org '{org}' уже занят"
+    if e.code == "reading_range":
+        return (
+            f"reading {e.details['reading']} вне диапазона org '{org}' "
+            f"(max={e.details['max']})"
+        )
+    if e.code == "reading_exists":
+        return f"чтение {e.details['reading']} у вопроса уже опубликовано"
+    if e.code == "draft_exists":
+        uuid_ = e.details["row"].get("UUID")
+        return (
+            f"черновик чтения {e.details['reading']} уже существует, uuid={uuid_} "
+            f"— правьте его через d2_update_draft"
+        )
+    if e.code == "channel_missing":
+        return "канал Telegram для этой организации и чтения не настроен"
+    return e.code
+
+
+def _int_arg(args: dict, name: str, default: int | None = None) -> int | None:
+    raw = args.get(name)
+    if raw is None:
+        return default
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        raise ToolError(f"'{name}' должен быть целым числом, получено: {raw!r}")
+
+
 async def tool_d2_get_question(args: dict, tg_id: int, username: str) -> dict:
     uuid_ = str(args.get("uuid") or "").strip()
     if not uuid_:
         raise ToolError("поле 'uuid' обязательно")
-    questions, question_data = await _load_question_tables()
-    row = next((r for r in question_data if r.get("UUID") == uuid_), None)
-    if row is None:
-        raise ToolError(f"вопрос с uuid '{uuid_}' не найден")
-    qid = row.get("QUESTION_ID")
-    question = next(
-        (q for q in questions if str(q.get("id")) == str(row.get("QUESTION_ID"))),
-        None,
-    )
-    if question is None:
-        raise ToolError(f"вопрос с uuid '{uuid_}' не найден")
+    row, question, question_data = await _find_reading(uuid_)
     org = _question_org(question)
     if not await _d2_edit_allowed(tg_id, org):
-        # Существование чужого вопроса не палим (как decision.py:565).
-        raise ToolError(f"вопрос с uuid '{uuid_}' не найден")
-    from routers.decision import _readings_int, tags_from_cell
+        # Существование чужого вопроса не палим (как decision.py:565): текст
+        # тот же, что у «нет такого uuid».
+        raise ToolError(f"чтение с uuid '{uuid_}' не найдено")
+    from routers.decision import _org_readings, _readings_int, tags_from_cell
 
     # Все чтения вопроса (как readings_nav в вебе, decision.py:573-580):
     # при смене reading веб создаёт новую строку с новым UUID, старая остаётся.
-    rows = [r for r in question_data if str(r.get("QUESTION_ID")) == str(qid)]
+    rows = [
+        r for r in question_data if str(r.get("QUESTION_ID")) == str(question["id"])
+    ]
     rows.sort(key=lambda r: _readings_int(r) or 0)
-    return {
-        "org": org,
-        "number": question.get("NUMBER"),
-        "title": question.get("TITLE") or "",
-        "readings": [
+    readings = []
+    for r in rows:
+        until = editable_until(r)
+        readings.append(
             {
                 "uuid": r.get("UUID"),
                 "reading": _readings_int(r),
@@ -235,15 +377,43 @@ async def tool_d2_get_question(args: dict, tg_id: int, username: str) -> dict:
                 "tags": tags_from_cell(r.get("TAGS")),
                 "created_by": r.get("CREATED_BY") or "",
                 "created_at": r.get("CREATED_AT") or "",
+                "updated_at": r.get("UPDATED_AT") or "",
                 "telegram_link": r.get("TELEGRAM_LINK") or "",
                 "is_draft": not (r.get("TELEGRAM_LINK") or ""),
+                # Права агенту заранее — меньше обречённых вызовов.
+                "is_owner": is_owner(r, username),
+                "can_update": can_update_mcp(r, username)[0],
+                "can_publish": _publish_blocker(r, question, question_data, username)
+                == "",
+                # None — черновик (правится без окна) или нет часов.
+                "editable_until": until.isoformat() if until else None,
             }
-            for r in rows
-        ],
+        )
+    # Перенос: от последнего чтения; следующее существует только внутри
+    # числа чтений орги.
+    latest = rows[-1] if rows else None
+    next_reading = (_readings_int(latest) or 0) + 1 if latest else None
+    if next_reading is not None and next_reading > (_org_readings(org) or 1):
+        next_reading = None
+    return {
+        "org": org,
+        "number": question.get("NUMBER"),
+        "title": question.get("TITLE") or "",
+        "readings": readings,
+        "next_reading": next_reading,
+        "can_open_next_reading": bool(
+            latest is not None
+            and next_reading is not None
+            and can_open_next_mcp(latest, username)[0]
+        ),
     }
 
 
 async def tool_d2_create_draft(args: dict, tg_id: int, username: str) -> dict:
+    parent_uuid = str(args.get("parent_uuid") or "").strip()
+    if parent_uuid:
+        return await _create_next_reading_draft(args, tg_id, username, parent_uuid)
+
     org = str(args.get("org") or "")
     title = str(args.get("title") or "").strip()
     body = str(args.get("body") or "")
@@ -252,144 +422,206 @@ async def tool_d2_create_draft(args: dict, tg_id: int, username: str) -> dict:
     if not await _d2_edit_allowed(tg_id, org):
         raise ToolError(f"org '{org}' недоступна")
 
-    from other.grist_tools import grist_manager, MTLGrist
-    from routers.decision import _org_next_number, _org_readings, tags_cell
-
-    questions, question_data = await _load_question_tables()
-
-    number = args.get("number")
-    if number is not None:
-        try:
-            number = int(number)
-        except (TypeError, ValueError):
-            raise ToolError(f"'number' должен быть целым числом, получено: {number!r}")
-        if number < 1:
-            raise ToolError(f"номер вопроса должен быть >= 1, получено: {number}")
-        if any(
-            str(q.get("NUMBER")) == str(number) and _question_org(q) == org
-            for q in questions
-        ):
-            raise ToolError(f"номер {number} в org '{org}' уже занят")
-    else:
-        number = _org_next_number(questions, org)
-
-    raw_reading = args.get("reading")
-    try:
-        reading = 1 if raw_reading is None else int(raw_reading)
-    except (TypeError, ValueError):
-        raise ToolError(
-            f"'reading' должен быть целым числом, получено: {raw_reading!r}"
-        )
-    readings_total = _org_readings(org)
-    max_reading = readings_total if readings_total > 0 else 1
-    if reading < 1 or reading > max_reading:
-        raise ToolError(
-            f"reading {reading} вне диапазона org '{org}' (max={max_reading})"
-        )
+    number = _int_arg(args, "number")
+    if number is not None and number < 1:
+        raise ToolError(f"номер вопроса должен быть >= 1, получено: {number}")
+    reading = _int_arg(args, "reading", default=1)
     tags = _tags_arg(args) or []
-
-    created_by = "@" + username
-    await grist_manager.post_data(
-        MTLGrist.QUESTIONS,
-        {
-            "records": [
-                {
-                    "fields": {
-                        "NUMBER": number,
-                        "TITLE": title,
-                        "READING": reading,
-                        "ORG": org,
-                    }
-                }
-            ]
-        },
-    )
-    _invalidate_cache()
-    questions, question_data = await _load_question_tables()
-    question = next(
-        (
-            q
-            for q in questions
-            if str(q.get("NUMBER")) == str(number) and _question_org(q) == org
-        ),
-        None,
-    )
-    if question is None:
-        raise ToolError(f"не удалось найти созданный вопрос №{number} в org '{org}'")
-    question_id = question["id"]
-
-    new_uuid = uuid.uuid4().hex
-    await grist_manager.post_data(
-        MTLGrist.QUESTION_DATA,
-        {
-            "records": [
-                {
-                    "fields": {
-                        "QUESTION_ID": question_id,
-                        "READING": reading,
-                        "UUID": new_uuid,
-                        "BODY": body,
-                        "EXTRA": "",
-                        "STATUS": "❗️ #active",
-                        "TAGS": tags_cell(tags),
-                        "CREATED_BY": created_by,
-                        "CREATED_AT": datetime.now().isoformat(),
-                    }
-                }
-            ]
-        },
-    )
-    _invalidate_cache()
+    actor = Actor(tg_id, username, SOURCE_MCP)
+    try:
+        created = await create_question(
+            org,
+            title=title,
+            body=body,
+            status="❗️ #active",
+            tags=tags,
+            reading=reading,  # type: ignore[arg-type]
+            actor=actor,
+            number=number,
+            as_draft=True,
+        )
+    except QuestionOpError as e:
+        raise ToolError(_op_error_text(e, org))
     logger.info(
-        f"MCP d2_create_draft: №{number} [{org}] r={reading} uuid={new_uuid} "
-        f"by @{username} (tg_id={tg_id})"
+        f"MCP d2_create_draft: №{created.number} [{org}] r={reading} "
+        f"uuid={created.uuid} by @{username} (tg_id={tg_id})"
     )
-    return {"uuid": new_uuid, "number": number, "org": org, "reading": reading}
+    return {
+        "uuid": created.uuid,
+        "number": created.number,
+        "org": org,
+        "reading": reading,
+    }
 
 
-async def tool_d2_update_draft(args: dict, tg_id: int, username: str) -> dict:
+async def _create_next_reading_draft(
+    args: dict, tg_id: int, username: str, parent_uuid: str
+) -> dict:
+    """Черновик следующего чтения того же вопроса (перенос без публикации):
+    d2_create_draft с parent_uuid — uuid текущего чтения. Вопрос тот же
+    (номер, тема по умолчанию), автор нового чтения — владелец токена."""
+    from routers.decision import _readings_int, statuses
+    from services.d2_readings import create_next_reading_draft
+
+    if args.get("org") or args.get("number") is not None:
+        raise ToolError(
+            "с parent_uuid поля org и number не нужны: чтение создаётся в том же вопросе"
+        )
+    row, question, question_data = await _find_reading(parent_uuid)
+    org = _question_org(question)
+    if (
+        not await _d2_edit_allowed(tg_id, org)
+        or not can_open_next_mcp(row, username)[0]
+    ):
+        # Существование чужого вопроса не палим (как decision.py:565).
+        raise ToolError(f"чтение с uuid '{parent_uuid}' не найдено")
+    body = str(args.get("body") or "")
+    if not body:
+        raise ToolError("поле 'body' обязательно")
+    current = _readings_int(row) or 1
+    reading = _int_arg(args, "reading")
+    if reading is None:
+        reading = current + 1
+    latest = _latest_published_reading(question, question_data, exclude_uuid="")
+    if latest > 0 and reading <= latest:
+        raise ToolError(
+            f"reading должен быть больше {latest}: у вопроса уже опубликовано чтение {latest}"
+        )
+    status = str(args["status"]) if args.get("status") is not None else "❗️ #active"
+    if status not in statuses:
+        raise ToolError(
+            f"недопустимый статус '{status}', разрешены: {', '.join(statuses)}"
+        )
+    clean_title = (
+        str(args["title"]).strip()
+        if args.get("title") is not None
+        else question.get("TITLE") or ""
+    )
+    if not clean_title:
+        raise ToolError("поле 'title' не может быть пустым")
+    tags = _tags_arg(args) or []
+    try:
+        new_uuid = await create_next_reading_draft(
+            row,
+            question,
+            body=body,
+            status=status,
+            tags=tags,
+            title=clean_title,
+            reading=reading,  # type: ignore[arg-type]
+            actor=Actor(tg_id, username, SOURCE_MCP),
+        )
+    except QuestionOpError as e:
+        raise ToolError(_op_error_text(e, org))
+    logger.info(
+        f"MCP d2_create_draft(parent): №{question.get('NUMBER')} [{org}] "
+        f"r={reading} uuid={new_uuid} parent={parent_uuid} by @{username}"
+    )
+    return {
+        "uuid": new_uuid,
+        "number": question.get("NUMBER"),
+        "org": org,
+        "reading": reading,
+    }
+
+
+async def tool_d2_publish(args: dict, tg_id: int, username: str) -> dict:
+    """Опубликовать свой черновик: новый вопрос → пост; следующее чтение →
+    пост + прошлое чтение в ☑️ #next со ссылкой. Републикация удалённого
+    поста — не здесь (секретарь, через веб)."""
     uuid_ = str(args.get("uuid") or "").strip()
     if not uuid_:
         raise ToolError("поле 'uuid' обязательно")
-    from other.grist_tools import grist_manager, MTLGrist
+    from routers.decision import _readings_int
 
-    questions, question_data = await _load_question_tables()
-    row = next((r for r in question_data if r.get("UUID") == uuid_), None)
-    if row is None:
-        raise ToolError(f"чтение с uuid '{uuid_}' не найдено")
-    if row.get("TELEGRAM_LINK"):
-        raise ToolError(
-            "это опубликованное чтение — правка только через веб (или owner)"
-        )
-    question = next(
-        (q for q in questions if str(q.get("id")) == str(row.get("QUESTION_ID"))),
-        None,
-    )
-    if question is None:
-        raise ToolError(f"чтение с uuid '{uuid_}' не найдено")
+    row, question, question_data = await _find_reading(uuid_)
     org = _question_org(question)
-    if not await _d2_edit_allowed(tg_id, org):
+    reason = _publish_blocker(row, question, question_data, username)
+    if not await _d2_edit_allowed(tg_id, org) or reason == "not_owner":
         # Существование чужого вопроса не палим (как decision.py:565).
         raise ToolError(f"чтение с uuid '{uuid_}' не найдено")
+    if reason == "already_published":
+        raise ToolError(
+            "это чтение уже опубликовано; републикация удалённого поста — через веб"
+        )
+    reading = _readings_int(row) or 1
+    if reason == "reading_past":
+        latest = _latest_published_reading(question, question_data, exclude_uuid=uuid_)
+        raise ToolError(
+            f"чтение {reading} не старше опубликованного ({latest}) — опубликовать нельзя"
+        )
+    # Слот лимита занимает ДО сетевых вызовов (параллельные вызовы одного
+    # токена не обходят лимит) и возвращается, если публикация не состоялась.
+    if not mcp_counters.take(tg_id, "publish", MCP_PUBLISH_PER_DAY):
+        raise ToolError(
+            f"лимит публикаций исчерпан ({MCP_PUBLISH_PER_DAY} в сутки); "
+            f"продолжите завтра или через веб"
+        )
+    try:
+        result = await publish_reading(
+            row, question, Actor(tg_id, username, SOURCE_MCP)
+        )
+    except Exception as e:
+        # Слот возвращается при любом сбое (Grist, сеть, канал).
+        mcp_counters.undo(tg_id, "publish")
+        if isinstance(e, QuestionOpError):
+            raise ToolError(_op_error_text(e, org))
+        raise
+    if result.message_id is None:
+        mcp_counters.undo(tg_id, "publish")
+        raise ToolError("Публикация в Telegram не прошла — чтение осталось черновиком")
+    previous = None
+    if result.previous is not None:
+        previous = {
+            "reading": _readings_int(result.previous),
+            "status": AUTO_STATUS_TO,
+            "post_updated": result.previous_post_updated,
+        }
+    logger.info(
+        f"MCP d2_publish: uuid={uuid_} [{org}] r={reading} "
+        f"message_id={result.message_id} by @{username} (tg_id={tg_id})"
+    )
+    return {
+        "uuid": uuid_,
+        "telegram_link": result.telegram_link,
+        "previous_reading": previous,
+    }
 
-    fields: dict[str, Any] = {}
-    if "body" in args and args["body"] is not None:
-        fields["BODY"] = str(args["body"])
-    if "status" in args and args["status"] is not None:
-        from routers.decision import statuses
 
-        st = str(args["status"])
-        if st not in statuses:
+async def tool_d2_update_draft(args: dict, tg_id: int, username: str) -> dict:
+    """Правка своего чтения: черновик — без окна, опубликованное — в окне
+    EDIT_WINDOW от последнего сохранения (тело/тема/теги/статус; пост в
+    Telegram правится)."""
+    from routers.decision import _row_is_published, statuses, tags_from_cell
+    from services.d2_readings import save_reading
+
+    uuid_ = str(args.get("uuid") or "").strip()
+    if not uuid_:
+        raise ToolError("поле 'uuid' обязательно")
+    row, question, _ = await _find_reading(uuid_)
+    org = _question_org(question)
+    allowed, reason, until = can_update_mcp(row, username)
+    if not await _d2_edit_allowed(tg_id, org) or reason == "not_owner":
+        # Существование чужого вопроса не палим (как decision.py:565).
+        raise ToolError(f"чтение с uuid '{uuid_}' не найдено")
+    if reason == "window_closed":
+        when = f" (окно закрылось {until.date().isoformat()})" if until else ""
+        raise ToolError(
+            f"окно правки опубликованного чтения закрыто{when}: агент правит своё "
+            f"чтение {EDIT_WINDOW.days} дней после последнего сохранения; "
+            f"продлить — сохраните вопрос через веб"
+        )
+    published = _row_is_published(row)
+    body = str(args["body"]) if args.get("body") is not None else row.get("BODY") or ""
+    status = row.get("STATUS") or ""
+    updated: list[str] = []
+    if args.get("status") is not None:
+        status = str(args["status"])
+        if status not in statuses:
             raise ToolError(
-                f"недопустимый статус '{st}', разрешены: {', '.join(statuses)}"
+                f"недопустимый статус '{status}', разрешены: {', '.join(statuses)}"
             )
-        fields["STATUS"] = st
-    tags = _tags_arg(args)
-    if tags is not None:
-        # «» убирает теги (как пустое поле в вебе), null — не трогает.
-        from routers.decision import tags_cell
-
-        fields["TAGS"] = tags_cell(tags)
+    tags: list[str] | None = _tags_arg(args)
     clean_title = (
         str(args["title"]).strip()
         if ("title" in args and args["title"] is not None)
@@ -397,25 +629,46 @@ async def tool_d2_update_draft(args: dict, tg_id: int, username: str) -> dict:
     )
     if clean_title is not None and not clean_title:
         raise ToolError("поле 'title' не может быть пустым")
-    changed = False
-    updated: list[str] = []
-    if fields:
-        await grist_manager.patch_data(
-            MTLGrist.QUESTION_DATA, {"records": [{"id": row["id"], "fields": fields}]}
-        )
-        changed = True
-        updated.extend(fields.keys())
-    if clean_title is not None and question.get("TITLE") != clean_title:
-        await grist_manager.patch_data(
-            MTLGrist.QUESTIONS,
-            {"records": [{"id": question["id"], "fields": {"TITLE": clean_title}}]},
-        )
-        changed = True
+    if args.get("body") is not None:
+        updated.append("BODY")
+    if args.get("status") is not None:
+        updated.append("STATUS")
+    if tags is not None:
+        updated.append("TAGS")
+    if clean_title is not None:
         updated.append("title")
-    if changed:
-        _invalidate_cache()
-    logger.info(f"MCP d2_update_draft: uuid={uuid_} [{org}] by @{username}")
-    return {"uuid": uuid_, "updated": updated}
+    if not updated:
+        return {"uuid": uuid_, "updated": []}
+    # Слот лимита — после валидации аргументов (отказ не списывает лимит) и до
+    # записи (см. d2_publish), возвращается при сбое.
+    if published and not mcp_counters.take(
+        tg_id, "edit_published", MCP_EDIT_PUBLISHED_PER_DAY
+    ):
+        raise ToolError(
+            f"лимит правок опубликованного исчерпан ({MCP_EDIT_PUBLISHED_PER_DAY} в сутки)"
+        )
+    try:
+        result = await save_reading(
+            row,
+            question,
+            body=body,
+            status=status,
+            tags=tags if tags is not None else tags_from_cell(row.get("TAGS")),
+            title=clean_title
+            if clean_title is not None
+            else question.get("TITLE") or "",
+            actor=Actor(tg_id, username, SOURCE_MCP),
+        )
+    except Exception:
+        if published:
+            mcp_counters.undo(tg_id, "edit_published")
+        raise
+    logger.info(f"MCP d2_update_draft: uuid={uuid_} [{org}] by @{username} {updated}")
+    out: dict[str, Any] = {"uuid": uuid_, "updated": updated}
+    if published:
+        # False — Grist сохранён, пост в Telegram не изменён (как флеш веба).
+        out["telegram_updated"] = result.telegram_updated
+    return out
 
 
 async def tool_d2_preview(args: dict, tg_id: int, username: str) -> dict:
@@ -561,8 +814,12 @@ TOOLS_LIST = [
     (
         "d2_get_question",
         "Полные данные вопроса по uuid (uuid из d2_list_questions): все "
-        "чтения с телом (HTML), статусами, хештегами, автором. UUID "
-        "последнего чтения нужен для d2_update_draft.",
+        "чтения с телом (HTML), статусами, хештегами, автором, датой "
+        "последнего сохранения (updated_at) и правами агента заранее: "
+        "is_owner, can_update, can_publish, editable_until (окно правки "
+        "опубликованного чтения; null — черновик или окно закрыто). "
+        "next_reading и can_open_next_reading — можно ли перенести вопрос "
+        "в следующее чтение (d2_create_draft с parent_uuid).",
         {
             "type": "object",
             "properties": {
@@ -583,11 +840,20 @@ TOOLS_LIST = [
         "number — необязательно (по умолчанию следующий "
         "свободный); reading — необязательно (по умолчанию 1); tags — "
         "необязательно (хештеги поста). Как будет выглядеть пост — d2_preview. "
-        "Возвращает uuid.",
+        "Возвращает uuid. С parent_uuid (uuid текущего чтения своего вопроса) "
+        "— черновик СЛЕДУЮЩЕГО чтения того же вопроса (перенос: тот же номер, "
+        "тема по умолчанию — тема вопроса, body обязателен, reading по "
+        "умолчанию — следующее); org и number тогда не нужны. Опубликовать — "
+        "d2_publish.",
         {
             "type": "object",
             "properties": {
                 "org": {"type": "string"},
+                "parent_uuid": {
+                    "type": "string",
+                    "description": "uuid текущего чтения своего вопроса — "
+                    "для черновика следующего чтения (перенос)",
+                },
                 "title": {"type": "string"},
                 "body": {
                     "type": "string",
@@ -597,20 +863,53 @@ TOOLS_LIST = [
                 },
                 "number": {"type": "integer"},
                 "reading": {"type": "integer"},
+                "status": {
+                    "type": "string",
+                    "description": "Только с parent_uuid — статус черновика "
+                    "следующего чтения (по умолчанию '❗️ #active').",
+                    "enum": list(statuses),
+                },
                 "tags": {"type": "string", "description": TAGS_DESC},
             },
-            "required": ["org", "title", "body"],
+            # С parent_uuid org и title не нужны (org запрещён, title — по
+            # умолчанию тема вопроса): обязательность проверяет сервер.
+            "required": ["body"],
         },
         tool_d2_create_draft,
     ),
     (
+        "d2_publish",
+        "Опубликовать Свой черновик в Telegram (перед публикацией — "
+        "d2_preview). Новый вопрос → пост в канале чтения; черновик "
+        "следующего чтения → пост, а прошлое чтение в ❗️ #active получает "
+        "☑️ #next и ссылку на новое в подвале своего поста (перенос без "
+        "окна). Чужое не публикуется; уже опубликованное и републикация "
+        "удалённого поста — через веб. Лимит: не более "
+        + str(MCP_PUBLISH_PER_DAY)
+        + " публикаций в сутки. Возвращает uuid, telegram_link, "
+        "previous_reading (reading, status, post_updated) или null.",
+        {
+            "type": "object",
+            "properties": {"uuid": {"type": "string", "description": "UUID черновика"}},
+            "required": ["uuid"],
+        },
+        tool_d2_publish,
+    ),
+    (
         "d2_update_draft",
-        "Править черновик по uuid: title (тема), body (HTML, абзацы "
+        "Править Своё чтение по uuid: title (тема), body (HTML, абзацы "
         "<p>...</p> — как в d2_create_draft), status, tags (пустая строка "
         "убирает теги). status — ровно одна из строк: '❗️ #active', '☑️ #next', "
         "'✅ #done', '🔂 #resign', '‼️ #control', '🔇 #canceled' (с эмодзи, как "
-        "написано). Как будет выглядеть пост после правки — d2_preview. "
-        "Опубликованные чтения не правятся.",
+        "написано). Черновик правится без ограничений; опубликованное — "
+        "только "
+        + str(EDIT_WINDOW.days)
+        + " дней после последнего сохранения (editable_until в "
+        "d2_get_question), пост в Telegram правится; любое сохранение "
+        "(и агента) начинает окно заново. Чужое не правится (секретарь "
+        "правит чужое через веб). Как будет выглядеть пост после правки — "
+        "d2_preview. Для опубликованного возвращает telegram_updated (false — "
+        "Grist сохранён, пост в Telegram не изменён).",
         {
             "type": "object",
             "properties": {

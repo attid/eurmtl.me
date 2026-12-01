@@ -407,22 +407,30 @@ async def test_question_screen_foreign_org_hidden(client):
 
 
 @pytest.mark.asyncio
-async def test_gora_signer_sees_gora_and_can_edit(client):
-    """Подписант GORA (не секретарь): GORA-вопрос открывается, edit_allowed."""
+async def test_gora_signer_sees_gora_readonly_unless_author(client):
+    """Подписант GORA (не секретарь): GORA-вопрос открывается; правка — только
+    своего (решение владельца 2026-12-01): чужое — поля задизейблены, своё —
+    нет."""
     await _login(client, telegram_id=GORA_SIGNER_ID, username="gora")
     questions, question_data, _ = _seed_questions()
 
-    with (
-        _secretaries_mock({PFM_ADDRESS: {SECRETARY_ID}}),  # секретарь PFM — не он
-        _user_org_names_mock({"GORA"}),
-        _tables_mock(QUESTIONS=questions, QUESTION_DATA=question_data),
-    ):
-        response = await client.get(f"/d2/{GORA_QUESTION_UUID}")
+    async def _screen():
+        with (
+            _secretaries_mock({PFM_ADDRESS: {SECRETARY_ID}}),  # секретарь PFM — не он
+            _user_org_names_mock({"GORA"}),
+            _tables_mock(QUESTIONS=questions, QUESTION_DATA=question_data),
+        ):
+            response = await client.get(f"/d2/{GORA_QUESTION_UUID}")
+        assert response.status_code == 200
+        return await response.get_data(as_text=True)
 
-    body = await response.get_data(as_text=True)
-    assert response.status_code == 200
+    # Строка без автора (или чужая): читает, поля disabled.
+    body = await _screen()
     assert "Купить сервер для ноды" in body
-    # Поля не задизейблены (edit_allowed=True → user_weight=1).
+    assert "disabled" in body.split('name="short_subject"')[1][:200]
+
+    question_data[1]["CREATED_BY"] = "@Gora"  # автор — он (регистр и '@' не важны)
+    body = await _screen()
     assert 'name="short_subject" class="form-control" required' in body
     assert "disabled" not in body.split('name="short_subject"')[1][:200]
 
@@ -681,6 +689,10 @@ async def test_save_draft_does_not_touch_telegram(client):
         _user_org_names_mock({"GORA"}),
         _tables_mock(QUESTIONS=questions, QUESTION_DATA=question_data),
         patch("other.grist_tools.grist_manager.patch_data", new=AsyncMock()),
+        # Единственный POST — лог старой версии текста (сервис, 2026-12-01).
+        patch(
+            "other.grist_tools.grist_manager.post_data", new=AsyncMock()
+        ) as post_mock,
         patch(
             "routers.decision.skynet_bot.edit_message_text", new=AsyncMock()
         ) as edit_mock,
@@ -697,6 +709,10 @@ async def test_save_draft_does_not_touch_telegram(client):
 
     assert response.status_code == 302
     edit_mock.assert_not_awaited()  # Telegram не тронут
+    # В лог ушла старая версия текста — для ручного восстановления.
+    assert post_mock.await_count == 1
+    logged = post_mock.await_args.args[1]["records"][0]["fields"]
+    assert logged["UUID"] == "draft42" and logged["BODY"] == "<p>old</p>"
     flashes = {}
     async with client.session_transaction() as session:
         flashes = dict(session.get("_flashes", []))

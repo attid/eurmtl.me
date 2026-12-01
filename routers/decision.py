@@ -1,5 +1,4 @@
 import re
-import uuid
 from datetime import datetime
 
 from loguru import logger
@@ -23,6 +22,17 @@ from other.cache_tools import AsyncTTLCache
 from services.rich_converter import html_to_rich_message
 from other.telegram_tools import skynet_bot
 from other.grist_tools import DEFAULT_ORG_NAME
+from services.d2_readings import (
+    SOURCE_WEB,
+    Actor,
+    QuestionOpError,
+    can_edit_row,
+    can_publish_web,
+    create_question,
+    open_next_reading,
+    publish_reading,
+    save_reading,
+)
 
 blueprint = Blueprint("decision", __name__)
 
@@ -176,17 +186,13 @@ def _session_username() -> str:
     return str(username).strip().lstrip("@").strip().lower()
 
 
-def _is_row_creator(data_row: dict) -> bool:
-    """Текущий пользователь — владелец строки QUESTION_DATA (CREATED_BY).
-
-    CREATED_BY пишется как '@username' при создании (cmd_d2_add / смена
-    чтения); сверяем без учёта '@', пробелов и регистра.
-    """
-    created_by = (
-        str(data_row.get("CREATED_BY") or "").strip().lstrip("@").strip().lower()
+async def _session_actor() -> Actor:
+    """Кто делает операцию в вебе: сессия (права и подпись CREATED_BY/EDITED_BY)."""
+    return Actor(
+        tg_id=(await _session_user_telegram_id()) or 0,
+        username=_session_username(),
+        source=SOURCE_WEB,
     )
-    session_username = _session_username()
-    return bool(created_by) and created_by == session_username
 
 
 async def _user_visible_orgs() -> set:
@@ -779,365 +785,105 @@ async def cmd_d2_show(question_uuid):
     inquiry = data_row.get("BODY") or ""
     reading = _readings_int(data_row) or 1
     status = data_row.get("STATUS") or ""
-    username = data_row.get("CREATED_BY") or ""
 
     # Право правки — явный предикат (не шорткат от anon): абстракция
-    # прав доступа не должна зависеть от видимости орги.
-    user_weight = 1 if not anon and await _d2_edit_allowed(org) else 0
+    # прав доступа не должна зависеть от видимости орги. Мутации — автору
+    # строки и секретарю орги (решение владельца 2026-12-01): предикат
+    # services.d2_readings.can_edit_row.
+    is_secretary = await _is_org_secretary(org)
+    user_weight = (
+        1
+        if not anon
+        and can_edit_row(
+            is_secretary=is_secretary, row=data_row, username=_session_username()
+        )
+        else 0
+    )
     if request.method == "POST":
         if user_weight < 1:
-            # Мутации только своим: аноним/чужак — как несуществующий,
-            # POST не должен отвечать 200.
+            # Чужой вопрос — как несуществующий: POST не должен отвечать 200.
             return "Decision not exist =(", 404
-        # user_weight здесь всегда 1; вложенный if оставлен осознанно,
-        # чтобы не перендивать ~300 строк POST-логики (минимальный дифф).
-        if user_weight > 0:
-            form_data = await request.form
-            short_subject = form_data["short_subject"]
-            inquiry = form_data["inquiry"]
-            status = form_data["status"]
-            new_reading = int(form_data.get("reading", reading))
-            # Чекбокс «новое чтение как черновик»: строка создаётся без
-            # публикации, автостатус прошлого не трогается (решение
-            # владельца 2026-10-11: #next — только при публикации).
-            as_draft = form_data.get("as_draft") == "on"
-            try:
-                tags = parse_tags(form_data.get("tags", ""))
-            except TagError as e:
-                await flash(
-                    f"Хештег «{e}» не подходит: буквы, цифры и «_», "
-                    f"до {TAG_MAX_LEN} символов, до {TAG_MAX_COUNT} тегов."
-                )
-                return redirect(f"/d2/{question_uuid}")
-
-            from other.grist_tools import grist_manager, MTLGrist
-
-            same_reading = new_reading == reading
-            reading_exists = (
-                1 <= new_reading <= len(links_url)
-                and links_url[new_reading - 1] is not None
+        form_data = await request.form
+        short_subject = form_data["short_subject"]
+        inquiry = form_data["inquiry"]
+        status = form_data["status"]
+        new_reading = int(form_data.get("reading", reading))
+        # Чекбокс «новое чтение как черновик»: строка создаётся без
+        # публикации, автостатус прошлого не трогается (решение
+        # владельца 2026-10-11: #next — только при публикации).
+        as_draft = form_data.get("as_draft") == "on"
+        try:
+            tags = parse_tags(form_data.get("tags", ""))
+        except TagError as e:
+            await flash(
+                f"Хештег «{e}» не подходит: буквы, цифры и «_», "
+                f"до {TAG_MAX_LEN} символов, до {TAG_MAX_COUNT} тегов."
             )
-            # Ручной POST с чтением вне диапазона орги (радиокнопки формы
-            # его не дают): не публикуем мусорную строку и не падаем на
-            # updated_links[new_reading - 1].
-            # same_reading не гвардим: легаси-строки с кривым READING
-            # должны правиться как есть.
-            max_reading = _org_readings(org)
-            if not same_reading and not 1 <= new_reading <= (max_reading or 1):
-                await flash(f"Чтение должно быть от 1 до {max_reading or 1}.")
-                return redirect(f"/d2/{question_uuid}")
-            # Черновик-строка этого чтения (если есть): повторная смена на то
-            # же чтение с черновиком патчит её, а не плодит дубли.
-            draft_row = next(
-                (
-                    r
-                    for r in question_data
-                    if r.get("QUESTION_ID") == question["id"]
-                    and _readings_int(r) == new_reading
-                    and not _row_is_published(r)
-                ),
-                None,
+            return redirect(f"/d2/{question_uuid}")
+        actor = await _session_actor()
+        if new_reading == reading:
+            # Правка того же чтения: Grist + правка поста в TG (сервис).
+            result = await save_reading(
+                data_row,
+                question,
+                body=inquiry,
+                status=status,
+                tags=tags,
+                title=short_subject,
+                actor=actor,
             )
-
-            if not same_reading and reading_exists and not (as_draft and draft_row):
+            if result.telegram_updated is False:
+                await flash("Вопрос сохранён, но правка в Telegram не прошла.")
+            await flash("Вопрос успешно обновлён.", "good")
+            return redirect(f"/d2/{question_uuid}")
+        # Смена чтения (перенос): сервис публикует новое чтение и переводит
+        # прошлое в #next — сначала новый пост, потом правка старого
+        # (порядок определил владелец 2026-10-10).
+        try:
+            result = await open_next_reading(
+                data_row,
+                question,
+                body=inquiry,
+                status=status,
+                tags=tags,
+                title=short_subject,
+                reading=new_reading,
+                as_draft=as_draft,
+                actor=actor,
+            )
+        except QuestionOpError as e:
+            if e.code == "reading_exists":
                 await flash(
                     "Такое чтение уже существует, редактировать надо по ссылке из него"
                 )
-            elif same_reading:
-                # Обновление существующей строки + правка сообщения в TG.
-                await grist_manager.patch_data(
-                    MTLGrist.QUESTION_DATA,
-                    {
-                        "records": [
-                            {
-                                "id": data_row["id"],
-                                "fields": {
-                                    "BODY": inquiry,
-                                    "STATUS": status,
-                                    "TAGS": tags_cell(tags),
-                                },
-                            }
-                        ]
-                    },
-                )
-                _d2_invalidate_cache()
-                if question.get("TITLE") != short_subject:
-                    await grist_manager.patch_data(
-                        MTLGrist.QUESTIONS,
-                        {
-                            "records": [
-                                {
-                                    "id": question["id"],
-                                    "fields": {
-                                        "TITLE": short_subject,
-                                    },
-                                }
-                            ]
-                        },
-                    )
-                    _d2_invalidate_cache()
-                await grist_manager.patch_data(
-                    MTLGrist.QUESTIONS,
-                    {
-                        "records": [
-                            {
-                                "id": question["id"],
-                                "fields": {
-                                    "READING": new_reading,
-                                },
-                            }
-                        ]
-                    },
-                )
-                _d2_invalidate_cache()
-                text = get_full_text(
-                    status,
-                    inquiry,
-                    links_url,
-                    question_uuid,
-                    username,
-                    new_reading,
-                    tags=tags,
-                )
-                telegram_link = _row_telegram_link(data_row)
-                if not _row_is_published(data_row):
-                    # Черновик (в т.ч. с опечаткой в ссылке): Telegram не
-                    # трогаем — публикация кнопкой «Опубликовать», править
-                    # там нечего; иначе пугающая ошибка TG на пост,
-                    # который не публиковался.
-                    pass
-                else:
-                    channel = await resolve_channel(org, new_reading)
-                    edited = False
-                    if channel is not None:
-                        edited = await _d2_edit_rich(
-                            channel,
-                            telegram_link.split("/")[-1],
-                            status,
-                            inquiry,
-                            org=org,
-                            reading=new_reading,
-                            question_number=question.get("NUMBER"),
-                            links_url=links_url,
-                            uuid_url=question_uuid,
-                            username=username,
-                            tags=tags,
-                        )
-                        if not edited:
-                            # Пост мог быть не rich (старые публикации) —
-                            # правим как раньше, обычным сообщением.
-                            try:
-                                await skynet_bot.edit_message_text(
-                                    chat_id=int(f"-100{channel}"),
-                                    text=text,
-                                    parse_mode=SULGUK_PARSE_MODE,
-                                    disable_web_page_preview=True,
-                                    message_id=int(telegram_link.split("/")[-1]),
-                                )
-                                edited = True
-                            except Exception as e:
-                                logger.info(f"Error with telegram publishing: {e}")
-                    if not edited:
-                        await flash("Вопрос сохранён, но правка в Telegram не прошла.")
-                await flash("Вопрос успешно обновлён.", "good")
-                return redirect(f"/d2/{question_uuid}")
+            elif e.code == "reading_range":
+                await flash(f"Чтение должно быть от 1 до {e.details['max']}.")
+            elif e.code == "channel_missing":
+                await flash("Канал Telegram для этой организации и чтения не настроен.")
             else:
-                # Смена чтения: сначала публикуем новое чтение (пост+ссылка),
-                # потом правим пост прошлого (статус -> #next + ссылка на
-                # новое чтение в подвале) — порядок определил владелец
-                # 2026-10-10. Если «черновик» — строка создаётся без
-                # публикации и БЕЗ автостатуса прошлого: #next ставится
-                # только при публикации нового чтения (решение владельца
-                # 2026-10-11).
-                new_uuid = uuid.uuid4().hex
-                text = get_full_text(
-                    status,
-                    inquiry,
-                    links_url,
-                    new_uuid,
-                    username,
-                    new_reading,
-                    tags=tags,
-                )
-                channel = None
-                message_id = None
-                if not as_draft:
-                    channel = await resolve_channel(org, new_reading)
-                    if channel is not None:
-                        message_id = await _d2_send_rich(
-                            channel,
-                            status,
-                            inquiry,
-                            org=org,
-                            reading=new_reading,
-                            question_number=question.get("NUMBER"),
-                            links_url=links_url,
-                            uuid_url=new_uuid,
-                            username=username,
-                            tags=tags,
-                        )
-                        if message_id is None:
-                            message_id = await _d2_send_legacy(channel, text)
-
-                fields = {
-                    "QUESTION_ID": question["id"],
-                    "READING": new_reading,
-                    "UUID": new_uuid,
-                    "BODY": inquiry,
-                    "EXTRA": "",
-                    "STATUS": status,
-                    "TAGS": tags_cell(tags),
-                    # Автор нового чтения — тот, кто его создал (сессия),
-                    # не автор прошлого чтения: иначе владелец-не-секретарь
-                    # не сможет опубликовать свой черновик-чтение.
-                    "CREATED_BY": "@" + _session_username(),
-                    "CREATED_AT": datetime.now().isoformat(),
-                }
-                if message_id is not None and channel is not None:
-                    fields["TELEGRAM_LINK"] = f"https://t.me/c/{channel}/{message_id}"
-                if as_draft and draft_row is not None:
-                    # Повторная смена на черновик-чтение: обновляем строку,
-                    # дубль не плодим. UUID остаётся прежним.
-                    await grist_manager.patch_data(
-                        MTLGrist.QUESTION_DATA,
-                        {
-                            "records": [
-                                {
-                                    "id": draft_row["id"],
-                                    "fields": {
-                                        "BODY": inquiry,
-                                        "STATUS": status,
-                                        "TAGS": tags_cell(tags),
-                                    },
-                                }
-                            ]
-                        },
-                    )
-                    _d2_invalidate_cache()
-                    logger.info(
-                        f"D2 reading change: черновик-чтение r={new_reading} "
-                        f"id={draft_row['id']} обновлено (uuid прежний "
-                        f"{draft_row.get('UUID')}) [{org}] №{question.get('NUMBER')}"
-                    )
-                    await flash(f"Черновик чтения {new_reading} обновлён.", "good")
-                    return redirect(f"/d2/{draft_row.get('UUID')}")
-                await grist_manager.post_data(
-                    MTLGrist.QUESTION_DATA, {"records": [{"fields": fields}]}
-                )
-                _d2_invalidate_cache()
-                logger.info(
-                    f"D2 reading change: новое чтение r={new_reading} "
-                    f"uuid={new_uuid} QUESTION_ID={question['id']} [{org}] "
-                    f"№{question.get('NUMBER')}, link={fields.get('TELEGRAM_LINK')!r}"
-                )
-                # Прошлое чтение (решение владельца 2026-10-10): в чтениях 1-2
-                # #done не ставится никогда. ❗️ #active → ☑️ #next (работа по
-                # нему окончена); 🔇 #canceled и 🔂 #resign не трогаем.
-                # ✅ #done возможен только в финальном чтении и ставится
-                # человеком вручную. Правим и Grist, и пост прошлого чтения:
-                # сначала новое чтение опубликовано (выше), теперь его ссылка
-                # известна — уходит в подвал правимого поста. При
-                # «черновик»-смене автостатуса НЕТ: #next — только при
-                # публикации нового чтения (решение владельца 2026-10-11).
-                if as_draft:
-                    logger.info(
-                        f"D2 reading change: новое чтение r={new_reading} "
-                        f"сохранено КАК ЧЕРНОВИК (без публикации, без "
-                        f"автостатуса прошлого) uuid={new_uuid} [{org}] "
-                        f"№{question.get('NUMBER')}"
-                    )
-                elif data_row.get("STATUS") == "❗️ #active":
-                    await grist_manager.patch_data(
-                        MTLGrist.QUESTION_DATA,
-                        {
-                            "records": [
-                                {
-                                    "id": data_row["id"],
-                                    "fields": {"STATUS": "☑️ #next"},
-                                }
-                            ]
-                        },
-                    )
-                    _d2_invalidate_cache()
-                    logger.info(
-                        f"D2 reading change: autostatus id={data_row['id']} "
-                        f"[{org}] №{question.get('NUMBER')} ❗️ #active -> ☑️ #next"
-                    )
-                old_link = _row_telegram_link(data_row)
-                if (
-                    _row_is_published(data_row)
-                    and message_id is not None
-                    and channel is not None
-                ):
-                    updated_links = list(links_url)
-                    updated_links[new_reading - 1] = (
-                        f"https://t.me/c/{channel}/{message_id}",
-                    )
-                    old_channel = await resolve_channel(org, reading)
-                    if old_channel is not None:
-                        edited = await _d2_edit_rich(
-                            old_channel,
-                            old_link.split("/")[-1],
-                            "☑️ #next",
-                            data_row.get("BODY") or "",
-                            org=org,
-                            reading=reading,
-                            question_number=question.get("NUMBER"),
-                            links_url=updated_links,
-                            uuid_url=question_uuid,
-                            username=username,
-                            # Пост прошлого чтения — со своими тегами.
-                            tags=tags_from_cell(data_row.get("TAGS")),
-                        )
-                        logger.info(
-                            f"D2 reading change: правка поста прошлого чтения "
-                            f"r={reading} message_id={old_link.split('/')[-1]} -> "
-                            f"☑️ #next, ok={edited}"
-                        )
-                        if not edited:
-                            await flash(
-                                "Чтение переключено, но статус в старом посте "
-                                "Telegram обновить не удалось."
-                            )
-                if question.get("TITLE") != short_subject:
-                    await grist_manager.patch_data(
-                        MTLGrist.QUESTIONS,
-                        {
-                            "records": [
-                                {
-                                    "id": question["id"],
-                                    "fields": {
-                                        "TITLE": short_subject,
-                                    },
-                                }
-                            ]
-                        },
-                    )
-                    _d2_invalidate_cache()
-                await grist_manager.patch_data(
-                    MTLGrist.QUESTIONS,
-                    {
-                        "records": [
-                            {
-                                "id": question["id"],
-                                "fields": {
-                                    "READING": new_reading,
-                                },
-                            }
-                        ]
-                    },
-                )
-                _d2_invalidate_cache()
-                if as_draft:
-                    await flash(
-                        f"Чтение {new_reading} сохранено как черновик "
-                        f"(без публикации, прошлый статус не менялся).",
-                        "good",
-                    )
-                elif message_id is None:
-                    await flash("Чтение создано, но публикация в Telegram не прошла.")
-                await flash("Вопрос успешно обновлён.", "good")
-                return redirect(f"/d2/{new_uuid}")
+                raise
+            return redirect(f"/d2/{question_uuid}")
+        if (
+            not as_draft
+            and result.previous is not None
+            and not result.previous_post_updated
+        ):
+            await flash(
+                "Чтение переключено, но статус в старом посте Telegram "
+                "обновить не удалось."
+            )
+        if as_draft and result.reused:
+            await flash(f"Черновик чтения {new_reading} обновлён.", "good")
+        elif as_draft:
+            await flash(
+                f"Чтение {new_reading} сохранено как черновик "
+                f"(без публикации, прошлый статус не менялся).",
+                "good",
+            )
+        elif result.message_id is None:
+            await flash("Чтение создано, но публикация в Telegram не прошла.")
+        await flash("Вопрос успешно обновлён.", "good")
+        return redirect(f"/d2/{result.uuid}")
 
     statuses_list = [
         (status_, "selected" if status_ == status else "") for status_ in statuses
@@ -1151,7 +897,9 @@ async def cmd_d2_show(question_uuid):
     can_publish = (
         not readonly_view
         and is_draft
-        and (await _is_org_secretary(org) or _is_row_creator(data_row))
+        and can_publish_web(
+            is_secretary=is_secretary, row=data_row, username=_session_username()
+        )
     )
     workspace_ctx = {} if readonly_view else await _d2_workspace_context()
     return await render_template(
@@ -1184,8 +932,7 @@ async def cmd_d2_show(question_uuid):
 @blueprint.route("/d2/<question_uuid>/publish", methods=("POST",))
 async def cmd_d2_publish(question_uuid):
     # return_to здесь не пишем: POST-only роут, чужой/битый запрос после
-    # логина уводил бы на 405. Точку возврата
-    # ставит GET cmd_d2_show.
+    # логина уводил бы на 405. Точку возврата ставит GET cmd_d2_show.
 
     data_row, question = await _find_question_row(question_uuid)
     if data_row is None or question is None:
@@ -1194,105 +941,40 @@ async def cmd_d2_publish(question_uuid):
     if not await _org_visible(org):
         return "Decision not exist =(", 404
     is_draft = not _row_is_published(data_row)
-    can_publish = await _is_org_secretary(org) or (
-        is_draft and _is_row_creator(data_row)
-    )
-    if not can_publish:
-        # Секретарь — всегда; владелец — только публикацию своего черновика
-        # (републикация удалённого поста остаётся секретарской).
+    # Секретарь — всегда (в т.ч. републикация удалённого поста); владелец —
+    # только публикацию своего черновика (решение владельца 2026-10-15).
+    if not can_publish_web(
+        is_secretary=await _is_org_secretary(org),
+        row=data_row,
+        username=_session_username(),
+    ):
         await flash("Публиковать могут только секретари (владелец — свой черновик).")
         return redirect(f"/d2/{question_uuid}")
-
-    from other.grist_tools import grist_manager, MTLGrist
-
-    questions, question_data, _ = await _load_question_tables()
-    links_url = _question_links(question["id"], question_data)
-    status = data_row.get("STATUS") or ""
-    inquiry = data_row.get("BODY") or ""
-    reading = _readings_int(data_row) or 1
-    username = data_row.get("CREATED_BY") or ""
-
-    telegram_link = _row_telegram_link(data_row)
-    # Теги публикуемого поста — из строки (кнопка «Опубликовать» форму не шлёт).
-    tags = tags_from_cell(data_row.get("TAGS"))
-    channel = await resolve_channel(org, reading)
-    logger.info(
-        f"D2 publish: uuid={question_uuid} [{org}] №{question.get('NUMBER')} "
-        f"r{reading} channel={channel} old_link={telegram_link!r} "
-        f"status={status!r} by={username or '?'}"
-    )
-    published = False
-    if not is_draft and channel is not None:
-        # Републикация: сначала пробуем поправить существующий пост rich'ем.
-        # Не вышло (пост мёртв или был не rich) — уходим на ветку публикации
-        # ниже. По is_draft (валидная ссылка): с опечаткой edit по мусорному
-        # message_id заведомо обречён.
-        published = await _d2_edit_rich(
-            channel,
-            telegram_link.split("/")[-1],
-            status,
-            inquiry,
-            org=org,
-            reading=reading,
-            question_number=question.get("NUMBER"),
-            links_url=links_url,
-            uuid_url=question_uuid,
-            username=username,
-            tags=tags,
-        )
-        if published:
-            await flash("Пост в Telegram обновлён.", "good")
-
-    if not published and channel is None:
+    try:
+        result = await publish_reading(data_row, question, await _session_actor())
+    except QuestionOpError as e:
+        if e.code != "channel_missing":
+            raise
         # Канал для орги/чтения не настроен — молчаливый редирект без
         # объяснения недопустим.
         await flash("Канал Telegram для этой организации и чтения не настроен.")
         return redirect(f"/d2/{question_uuid}")
-
-    if not published and channel is not None:
-        # Публикация (в т.ч. републикация мёртвого/не-rich поста).
-        message_id = await _d2_send_rich(
-            channel,
-            status,
-            inquiry,
-            org=org,
-            reading=reading,
-            question_number=question.get("NUMBER"),
-            links_url=links_url,
-            uuid_url=question_uuid,
-            username=username,
-            tags=tags,
-        )
-        if message_id is None:
-            text = get_full_text(
-                status, inquiry, links_url, question_uuid, username, reading, tags=tags
-            )
-            message_id = await _d2_send_legacy(channel, text)
-        if message_id is None:
-            await flash("Публикация в Telegram не прошла.")
-            return redirect(f"/d2/{question_uuid}")
-        new_link = f"https://t.me/c/{channel}/{message_id}"
-        if new_link != telegram_link:
-            await grist_manager.patch_data(
-                MTLGrist.QUESTION_DATA,
-                {
-                    "records": [
-                        {"id": data_row["id"], "fields": {"TELEGRAM_LINK": new_link}}
-                    ]
-                },
-            )
-            _d2_invalidate_cache()
-            logger.info(
-                f"D2 publish: TELEGRAM_LINK обновлён id={data_row['id']}: "
-                f"{telegram_link!r} -> {new_link!r}"
-            )
-        # Опечатка в ячейке — не «удалённый пост»: flash по факту
-        # публикации, а не по наличию строки в ячейке.
-        if not is_draft:
-            await flash("Пост был удалён в Telegram — опубликован заново.", "good")
+    if result.message_id is None:
+        await flash("Публикация в Telegram не прошла.")
+        return redirect(f"/d2/{question_uuid}")
+    if not is_draft:
+        if result.telegram_link == _row_telegram_link(data_row):
+            # Републикация: существующий пост правился на месте.
+            await flash("Пост в Telegram обновлён.", "good")
         else:
-            await flash("Вопрос опубликован в Telegram.", "good")
-
+            # Пост был мёртв или не rich — опубликован заново.
+            await flash("Пост был удалён в Telegram — опубликован заново.", "good")
+    else:
+        await flash("Вопрос опубликован в Telegram.", "good")
+    if result.previous is not None and not result.previous_post_updated:
+        await flash(
+            "Чтение переключено, но статус в старом посте Telegram обновить не удалось."
+        )
     return redirect(f"/d2/{question_uuid}")
 
 
@@ -1389,7 +1071,12 @@ async def cmd_d2_preview():
         if data_row is None or question is None:
             return "Decision not exist =(", 404
         org = question.get("ORG") or DEFAULT_ORG_NAME
-        if not await _org_visible(org) or not await _d2_edit_allowed(org):
+        if not await _org_visible(org) or not can_edit_row(
+            is_secretary=await _is_org_secretary(org),
+            row=data_row,
+            username=_session_username(),
+        ):
+            # Тот же предикат, что и сохранение (та же форма).
             return "Decision not exist =(", 404
         _, question_data, _ = await _load_question_tables()
         links_url = _question_links(question["id"], question_data)
@@ -1492,116 +1179,38 @@ async def cmd_d2_add():
     if not await _d2_edit_allowed(org):
         return redirect("/d2")
 
-    from other.grist_tools import grist_manager, MTLGrist
-
-    questions, question_data, _ = await _load_question_tables()
-    # Номер уникален внутри орги (per-org нумерация); совпадение в чужой
-    # орге не конфликт.
-    if any(
-        str(q.get("NUMBER")) == str(question_number)
-        and (q.get("ORG") or DEFAULT_ORG_NAME) == org
-        for q in questions
-    ):
-        same_org_ids = {
-            q["id"]
-            for q in questions
-            if str(q.get("NUMBER")) == str(question_number)
-            and (q.get("ORG") or DEFAULT_ORG_NAME) == org
-        }
-        existing = next(
-            (r for r in question_data if r.get("QUESTION_ID") in same_org_ids),
-            None,
+    try:
+        created = await create_question(
+            org,
+            title=short_subject,
+            body=inquiry,
+            status=status,
+            tags=tags,
+            reading=reading,
+            number=int(question_number),
+            as_draft=as_draft,
+            actor=await _session_actor(),
         )
-        link = f"/d2/{existing['UUID']}" if existing else "/d2"
-        await flash(
-            f"Вопрос с номером {question_number} уже существует. "
-            f'<a href="{link}">Редактировать существующий вопрос</a> '
-            f"или создайте новый с другим номером."
-        )
-        return redirect("/d2/fragment/form")
-
-    d_uuid = uuid.uuid4().hex
-    username = "@" + session["userdata"]["username"]
-
-    # 1. Строка в QUESTIONS.
-    await grist_manager.post_data(
-        MTLGrist.QUESTIONS,
-        {
-            "records": [
-                {
-                    "fields": {
-                        "NUMBER": int(question_number),
-                        "TITLE": short_subject,
-                        "READING": reading,
-                        "ORG": org,
-                    }
-                }
-            ]
-        },
-    )
-    _d2_invalidate_cache()
-    questions, _, _ = await _load_question_tables()
-    question_id = next(
-        q["id"]
-        for q in questions
-        if str(q.get("NUMBER")) == str(question_number)
-        and (q.get("ORG") or DEFAULT_ORG_NAME) == org
-    )
-    logger.info(
-        f"D2 add: вопрос №{question_number} [{org}] создан, "
-        f"QUESTION_ID={question_id}, draft={bool(as_draft)}"
-    )
-
-    # 2. Сообщение в Telegram (кроме черновика): sendRichMessage, фолбэк —
-    # sendMessage+SULGUK.
-    message_id = None
-    channel = None
-    if not as_draft:
-        channel = await resolve_channel(org, reading)
-        if channel is not None:
-            message_id = await _d2_send_rich(
-                channel,
-                status,
-                inquiry,
-                org=org,
-                reading=reading,
-                question_number=question_number,
-                uuid_url=d_uuid,
-                username=username,
-                tags=tags,
+    except QuestionOpError as e:
+        if e.code == "number_taken":
+            # Номер уникален внутри орги (per-org нумерация); совпадение в
+            # чужой орге не конфликт.
+            link = f"/d2/{e.details['uuid']}" if e.details.get("uuid") else "/d2"
+            await flash(
+                f"Вопрос с номером {e.details['number']} уже существует. "
+                f'<a href="{link}">Редактировать существующий вопрос</a> '
+                f"или создайте новый с другим номером."
             )
-            if message_id is None:
-                text = get_full_text(
-                    status, inquiry, [[], [], []], d_uuid, username, reading, tags=tags
-                )
-                message_id = await _d2_send_legacy(channel, text)
+            return redirect("/d2/fragment/form")
+        if e.code == "reading_range":
+            await flash(f"Чтение должно быть от 1 до {e.details['max']}.")
+            return redirect("/d2/fragment/form")
+        raise
 
-    fields = {
-        "QUESTION_ID": question_id,
-        "READING": reading,
-        "UUID": d_uuid,
-        "BODY": inquiry,
-        "EXTRA": "",
-        "STATUS": status,
-        "TAGS": tags_cell(tags),
-        "CREATED_BY": username,
-        "CREATED_AT": datetime.now().isoformat(),
-    }
-    if message_id is not None and channel is not None:
-        fields["TELEGRAM_LINK"] = f"https://t.me/c/{channel}/{message_id}"
-    # 3. Строка в QUESTION_DATA.
-    await grist_manager.post_data(
-        MTLGrist.QUESTION_DATA, {"records": [{"fields": fields}]}
-    )
-    _d2_invalidate_cache()
-    logger.info(
-        f"D2 add: чтение reading={reading} uuid={d_uuid} "
-        f"QUESTION_ID={question_id} [{org}], telegram_link={fields.get('TELEGRAM_LINK')!r}"
-    )
-
+    d_uuid = created.uuid
     if as_draft:
         await flash("Черновик сохранён без публикации в Telegram.", "good")
-    elif message_id is None:
+    elif created.message_id is None:
         await flash("Error with telegram publishing")
     else:
         await flash("Вопрос успешно добавлен.", "good")

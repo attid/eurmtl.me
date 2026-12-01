@@ -86,6 +86,9 @@ class MTLGrist:
     # Картинки d2-вопросов: FILE — attachment, схему/таблицу создаёт владелец
     # руками в UI (сайт никогда не создаёт схему Grist).
     D2_IMAGES = GristTableConfig("3Fk4hjCv847GBx8ZTCPN2Y", "D2_IMAGES")
+    # Лог версий текста чтений: старая версия перед каждым сохранением
+    # (services/d2_readings.py). Таблицу и колонки создаёт владелец руками.
+    D2_QUESTION_LOG = GristTableConfig("3Fk4hjCv847GBx8ZTCPN2Y", "D2_QUESTION_LOG")
 
     MAIN_CHAT_INCOME = GristTableConfig("khWn5KMRbfUQQoaPydjhGt", "Main_chat_income")
     MAIN_CHAT_OUTCOME = GristTableConfig("khWn5KMRbfUQQoaPydjhGt", "Main_chat_outcome")

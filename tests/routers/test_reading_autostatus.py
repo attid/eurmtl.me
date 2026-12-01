@@ -180,7 +180,10 @@ async def test_reading_change_edits_previous_post_to_next(client):
     assert send_kwargs["reading"] == 2
     assert send_kwargs["links_url"][0] == ("https://t.me/c/1863399780/1",)
     assert len(send_kwargs["uuid_url"]) == 32
-    assert send_kwargs["username"] == "@x"
+    # «Added by» нового поста — тот, кто создал чтение (сессия), как и
+    # CREATED_BY новой строки (с 2026-12-01 сервис: раньше пост получал
+    # автора прошлого чтения, строка — сессию).
+    assert send_kwargs["username"] == "@itolstov"
 
 
 @pytest.mark.asyncio
@@ -340,7 +343,13 @@ async def test_reading_change_draft_twice_updates_same_row(client):
             },
         )
         assert resp.status_code == 302
-    post_mock.assert_not_awaited()  # дубль не создаётся
+    # Дубль чтения не создаётся: единственный POST — лог старой версии текста
+    # (тело черновика изменилось), в D2_QUESTION_DATA ничего не пишется.
+    assert [c.args[0].table_name for c in post_mock.await_args_list] == [
+        "D2_QUESTION_LOG"
+    ]
+    logged = post_mock.await_args.args[1]["records"][0]["fields"]
+    assert logged["UUID"] == "u3draft" and logged["BODY"] == "<p>old draft</p>"
     # PATCH ушёл в существующую черновик-строку id=11.
     patched = [
         c.args[1]["records"][0]
