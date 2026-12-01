@@ -63,5 +63,5 @@ jobs:
           SHORT_SHA=${GITHUB_SHA::7}
           curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_TOKEN }}/sendMessage" \
             -H "Content-Type: application/json" \
-            -d "{\"chat_id\": \"-1003339919065\", \"text\": \"Docker images pushed: ${SHORT_SHA} /info_mmwb_bot\"}"
+            -d "{\"chat_id\": \"-1003339919065\", \"text\": \"Docker images pushed: ${SHORT_SHA} /info_eurmtl_app\"}"
           
