@@ -87,12 +87,11 @@ def _tables_mock(questions=QUESTIONS, question_data=QUESTION_DATA):
         return list(state.get(table.table_name, []))
 
     async def fake_post(table, payload, *args, **kwargs):
+        rows = state.setdefault(table.table_name, [])  # и D2_QUESTION_LOG
         for record in payload.get("records", []):
             fields = dict(record.get("fields", {}))
-            fields["id"] = (
-                max((r.get("id", 0) for r in state[table.table_name]), default=0) + 1
-            )
-            state[table.table_name].append(fields)
+            fields["id"] = max((r.get("id", 0) for r in rows), default=0) + 1
+            rows.append(fields)
 
     async def fake_patch(table, payload, *args, **kwargs):
         by_id = {r.get("id"): r for r in state[table.table_name]}
@@ -136,8 +135,8 @@ async def plain_token(db_pool):
         return await create_token(session, PLAIN["id"], "attid", "d2")
 
 
-def _secretary_mocks():
-    """Секретарь PFM (по счёту MAIN_ADDRESS) + таблицы."""
+def _secretary_mocks(**tables):
+    """Секретарь PFM (по счёту MAIN_ADDRESS) + таблицы (по умолчанию — сид модуля)."""
 
     signer = _signer_mock(PFM_ADDRESS, SECRETARY["id"])
     secretary = patch(
@@ -148,7 +147,7 @@ def _secretary_mocks():
         "routers.decision._org_secretary_addresses",
         new=AsyncMock(return_value={SECRETARY["id"]}),
     )
-    tables = _tables_mock()
+    tables = _tables_mock(**tables)
     return signer, secretary, mcp_secretary, tables
 
 
@@ -182,6 +181,7 @@ async def test_mcp_initialize_and_tools_list(client, secretary_token):
         "d2_list_questions",
         "d2_get_question",
         "d2_create_draft",
+        "d2_publish",
         "d2_update_draft",
         "d2_preview",
     }
@@ -331,7 +331,14 @@ async def test_mcp_create_draft_duplicate_number(client, secretary_token):
 async def test_mcp_update_draft_patches_body(client, secretary_token):
     signer, secretary, mcp_secretary, tables = _secretary_mocks()
     load_patch, post_patch, patch_data_patch = tables
-    with signer, secretary, mcp_secretary, load_patch, patch_data_patch as patch_mock:
+    with (
+        signer,
+        secretary,
+        mcp_secretary,
+        load_patch,
+        post_patch as post_mock,
+        patch_data_patch as patch_mock,
+    ):
         response = await client.post(
             "/mcp",
             json=_rpc(
@@ -358,25 +365,54 @@ async def test_mcp_update_draft_patches_body(client, secretary_token):
     assert body_call.args[1]["records"][0]["fields"]["BODY"] == "<p>правка</p>"
     title_call = next(c for c in patched if c.args[0] == MTLGrist.QUESTIONS)
     assert title_call.args[1]["records"][0]["fields"]["TITLE"] == "Обновлённый"
+    # Старая версия текста — в лог (сервис, 2026-12-01): тело и тема менялись.
+    from other.grist_tools import MTLGrist
+
+    log_calls = [
+        c for c in post_mock.call_args_list if c.args[0] == MTLGrist.D2_QUESTION_LOG
+    ]
+    logged = log_calls[-1].args[1]["records"][0]["fields"]
+    assert (logged["UUID"], logged["BODY"], logged["TITLE"], logged["SOURCE"]) == (
+        "draft-uuid-002",
+        "<p>черновик</p>",
+        "Черновик",
+        "mcp",
+    )
 
 
 @pytest.mark.asyncio
-async def test_mcp_update_published_reading_rejected(client, secretary_token):
-    """Опубликованное чтение (TELEGRAM_LINK есть) MCP не правит."""
-    signer, secretary, mcp_secretary, tables = _secretary_mocks()
+async def test_mcp_update_foreign_draft_hidden(client, secretary_token):
+    """Чужой черновик (автор — не владелец токена) MCP не правит, и существование
+    его не палим — «не найдено» (секретарь правит чужое только через веб;
+    опубликованное своё в окне правится — tests/routers/test_mcp_publish.py)."""
+    foreign = [dict(r) for r in QUESTION_DATA]
+    foreign[1]["CREATED_BY"] = "@other"
+    signer, secretary, mcp_secretary, tables = _secretary_mocks(question_data=foreign)
     load_patch, post_patch, patch_data_patch = tables
-    with signer, secretary, mcp_secretary, load_patch, post_patch, patch_data_patch:
+    with (
+        signer,
+        secretary,
+        mcp_secretary,
+        load_patch,
+        post_patch as post_mock,
+        patch_data_patch as patch_mock,
+    ):
         response = await client.post(
             "/mcp",
             json=_rpc(
                 "tools/call",
-                {"name": "d2_update_draft", "arguments": {"uuid": "pub-uuid-0001"}},
+                {
+                    "name": "d2_update_draft",
+                    "arguments": {"uuid": "draft-uuid-002", "body": "<p>x</p>"},
+                },
             ),
             headers=_auth(secretary_token),
         )
     data = await response.get_json()
     assert data["result"]["isError"] is True
-    assert "опубликованное" in data["result"]["content"][0]["text"]
+    assert "не найдено" in data["result"]["content"][0]["text"]
+    patch_mock.assert_not_called()
+    post_mock.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -432,11 +468,25 @@ async def test_mcp_get_question_foreign_org_rejected(client, plain_token):
             ),
             headers=_auth(plain_token),
         )
+        missing_response = await client.post(
+            "/mcp",
+            json=_rpc(
+                "tools/call",
+                {"name": "d2_get_question", "arguments": {"uuid": "nope-0000"}},
+            ),
+            headers=_auth(plain_token),
+        )
     data = await response.get_json()
     assert data["result"]["isError"] is True
-    # Существование чужого вопроса не палим (decision.py:565) — «не найден».
-    assert "не найден" in data["result"]["content"][0]["text"]
-    assert "недоступна" not in data["result"]["content"][0]["text"]
+    # Существование чужого вопроса не палим (decision.py:565): текст тот же,
+    # что у несуществующего uuid.
+    foreign_text = data["result"]["content"][0]["text"]
+    assert foreign_text == "чтение с uuid 'pub-uuid-0001' не найдено"
+    missing = await missing_response.get_json()
+    assert missing["result"]["content"][0]["text"] == foreign_text.replace(
+        "pub-uuid-0001", "nope-0000"
+    )
+    assert "недоступна" not in foreign_text
 
 
 @pytest.mark.asyncio

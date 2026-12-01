@@ -41,9 +41,21 @@ _D2_SCHEMAS: dict[str, set[str]] = {
         "CREATED_BY",
         "CREATED_AT",
         "TAGS",
+        "UPDATED_AT",
     },
     "D2_QUESTION_TEMPLATES": {"TITLE", "BODY", "ORG"},
     "D2_IMAGES": {"FILE", "ORG", "UPLOADED_BY", "CREATED_AT"},
+    # Лог версий текста (services/d2_readings.py): старая версия перед
+    # каждым сохранением, где тело или тема изменились.
+    "D2_QUESTION_LOG": {
+        "UUID",
+        "QUESTION_ID",
+        "BODY",
+        "TITLE",
+        "EDITED_BY",
+        "EDITED_AT",
+        "SOURCE",
+    },
 }
 
 

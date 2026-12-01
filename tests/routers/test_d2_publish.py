@@ -966,17 +966,18 @@ async def test_add_same_number_other_org_links_correct_question(client):
 
 @pytest.mark.asyncio
 async def test_reading_change_writes_session_user_as_creator(client):
-    """P1-регрессия: новое чтение создаёт подписант Б — CREATED_BY новой
-    строки @Б (из сессии), а не автор прошлого чтения @А; иначе Б не смог
-    бы опубликовать свой черновик-чтение."""
+    """P1-регрессия: новое чтение создаёт секретарь Б — CREATED_BY новой
+    строки @Б (из сессии), а не автор прошлого чтения @А. С 2026-12-01
+    перенос чужого вопроса — только секретарю (правка «свои/чужие»),
+    поэтому Б здесь секретарь PFM."""
     async with client.session_transaction() as session:
-        session["userdata"] = PLAIN_SESSION  # attid, подписант PFM
+        session["userdata"] = PLAIN_SESSION  # attid, секретарь PFM
         session["user_id"] = PLAIN_SESSION["id"]
 
     msg = AsyncMock()
     msg.message_id = 800
     with (
-        _secretaries_mock({GORA_ADDRESS: {1837984392}}),
+        _secretaries_mock({GORA_ADDRESS: {1837984392}, PFM_ADDRESS: {1863399780}}),
         _signer_mock(PFM_ADDRESS, 1863399780),
         patch(
             "other.grist_tools.grist_manager.load_table_data",
