@@ -780,3 +780,61 @@ async def test_update_limit_not_spent_on_rejected_calls(client, d2_stand, signer
     )
     assert not is_error and payload["telegram_updated"] is True
     assert mcp.mcp_counters.used(GORA_SIGNER_ID, "edit_published") == 1
+
+
+@pytest.mark.asyncio
+async def test_parent_uuid_can_skip_to_any_later_reading(
+    client, d2_stand, signer_token
+):
+    """Из первого чтения — сразу в третье (без второго): parent_uuid с явным
+    reading; публикация закрывает первое чтение, в подвале его поста —
+    «Третье чтение» (GORA: три чтения)."""
+    _, created = await _call(
+        client,
+        signer_token,
+        "d2_create_draft",
+        {"org": "GORA", "title": "Скачок", "body": "<p>Первое</p>"},
+    )
+    _, first = await _call(
+        client, signer_token, "d2_publish", {"uuid": created["uuid"]}
+    )
+
+    is_error, third = await _call(
+        client,
+        signer_token,
+        "d2_create_draft",
+        {"parent_uuid": created["uuid"], "reading": 3, "body": "<p>Третье сразу</p>"},
+    )
+    assert not is_error, third
+    assert third["reading"] == 3 and third["number"] == created["number"]
+    assert _row(d2_stand, third["uuid"])["READING"] == 3
+
+    # Второе чтение тоже можно завести позже тем же parent_uuid.
+    is_error, second = await _call(
+        client,
+        signer_token,
+        "d2_create_draft",
+        {"parent_uuid": created["uuid"], "reading": 2, "body": "<p>Второе позже</p>"},
+    )
+    assert not is_error, second
+
+    is_error, published = await _call(
+        client, signer_token, "d2_publish", {"uuid": third["uuid"]}
+    )
+    assert not is_error and published["previous_reading"]["reading"] == 1
+    assert _row(d2_stand, created["uuid"])["STATUS"] == "☑️ #next"
+    edit = d2_stand.tg_calls()[-1]
+    assert edit["method"] == "editMessageText"
+    assert {
+        "type": "url",
+        "url": published["telegram_link"],
+        "text": "Третье чтение",
+    } in _texts(_blocks(edit))
+    # Четвёртого чтения в GORA нет.
+    is_error, text = await _call(
+        client,
+        signer_token,
+        "d2_create_draft",
+        {"parent_uuid": created["uuid"], "reading": 4, "body": "<p>x</p>"},
+    )
+    assert is_error and "вне диапазона" in text
