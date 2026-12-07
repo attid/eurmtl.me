@@ -13,9 +13,9 @@ import json
 import os
 
 import pytest
-from stellar_sdk import Network, PathPaymentStrictReceive, TransactionEnvelope
+from stellar_sdk import Asset, Network, PathPaymentStrictReceive, TransactionEnvelope
 
-from services.stellar_client import main_fund_address
+from services.stellar_client import main_fund_address, get_pool_data, pool_data_usable
 
 pytestmark = [
     # ВРЕМЕННО до слияния в общий `just test`: см. docstring модуля.
@@ -143,6 +143,66 @@ async def test_live_build_xdr_unknown_pool_returns_400(client):
     assert response.status_code == 400
     error = (await response.get_json())["error"]
     assert unknown_pool in error and "not found or unavailable" in error
+
+
+# Реальные пулы mainnet: XLM/USDM (XLM — первый актив) и USDM/XRP (оба
+# кредитные). id пула — хеш пары активов, поэтому совпадение
+# LiquidityPoolAsset.liquidity_pool_id с id пула доказывает правильную сборку
+# обоих активов. До фикса get_pool_data падал на "native" (Asset("native",
+# None)) и для всех пулов с XLM отдавал заглушку с total_shares=0.
+XLM_USDM_POOL = "49a48dd6aa8b247a553a07acd2957efa85fc0233a40af5bb75cf5d27624d42d9"
+USDM_XRP_POOL = "a71b735d4243dacf8749061a035c6f3d8db7eaa83f513f4c54acc24d0ae0496b"
+USDM_ISSUER = "GDHDC4GBNPMENZAOBB4NCQ25TGZPDRK6ZGWUGSI22TVFATOLRPSUUSDM"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "pool_id, first_asset",
+    [
+        (XLM_USDM_POOL, Asset.native()),
+        (USDM_XRP_POOL, Asset("USDM", USDM_ISSUER)),
+    ],
+)
+async def test_live_get_pool_data_builds_pool_asset_matching_pool_id(
+    pool_id, first_asset
+):
+    pool_data = await get_pool_data(pool_id)
+
+    assert pool_data_usable(pool_data), pool_data
+    assert pool_data["LiquidityPoolAsset"].asset_a == first_asset
+    assert pool_data["LiquidityPoolAsset"].liquidity_pool_id == pool_id
+    assert pool_data["total_shares"] > 0
+    assert len(pool_data["reserves"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_live_build_xdr_withdraw_from_xlm_pool_uses_real_reserves(client):
+    """Withdraw из пула с XLM с нулевыми минимумами: минимумы считаются из
+    реальных резервов пула (до фикса — деление на ноль, EURMTL_ME-24)."""
+    response = await client.post(
+        "/lab/build_xdr",
+        json={
+            "publicKey": FUND_ACCOUNT,
+            "operations": [
+                {
+                    "type": "liquidity_pool_withdraw",
+                    "liquidity_pool_id": XLM_USDM_POOL,
+                    "amount": "100",
+                    "min_amount_a": "0",
+                    "min_amount_b": "0",
+                }
+            ],
+        },
+    )
+
+    assert response.status_code == 200, await response.get_json()
+    operation = TransactionEnvelope.from_xdr(
+        (await response.get_json())["xdr"], Network.PUBLIC_NETWORK_PASSPHRASE
+    ).transaction.operations[0]
+
+    # 100 шаров из ~48 045 при резервах ~151 349 XLM / ~19 506 USDM, с запасом 5%.
+    assert float(operation.min_amount_a) > 250
+    assert float(operation.min_amount_b) > 30
 
 
 @pytest.mark.asyncio
