@@ -229,6 +229,7 @@ async def test_submit_signed_transaction_returns_hash_when_non_pending_send_alre
             result = await submit_signed_transaction(
                 rpc_url="https://soroban-rpc.mainnet.stellar.gateway.fm",
                 signed_xdr="AAAAAA==",
+                poll_interval_seconds=0,
             )
 
     assert result == {"ok": True, "tx_hash": "abc123", "error": ""}
@@ -258,6 +259,7 @@ async def test_submit_signed_transaction_handles_enum_like_status_values():
             result = await submit_signed_transaction(
                 rpc_url="https://soroban-rpc.mainnet.stellar.gateway.fm",
                 signed_xdr="AAAAAA==",
+                poll_interval_seconds=0,
             )
 
     assert result == {"ok": True, "tx_hash": "abc123", "error": ""}
@@ -279,6 +281,7 @@ async def test_submit_signed_transaction_returns_hash_on_success():
             result = await submit_signed_transaction(
                 rpc_url="https://soroban-rpc.mainnet.stellar.gateway.fm",
                 signed_xdr="AAAAAA==",
+                poll_interval_seconds=0,
             )
 
     assert result == {"ok": True, "tx_hash": "abc123", "error": ""}
@@ -294,9 +297,11 @@ async def test_submit_signed_transaction_returns_hash_when_status_is_still_pendi
             )
             server.get_transaction.return_value = MagicMock(status="NOT_FOUND")
 
+            # Все 10 попыток опроса — без продового sleep 9 с.
             result = await submit_signed_transaction(
                 rpc_url="https://soroban-rpc.mainnet.stellar.gateway.fm",
                 signed_xdr="AAAAAA==",
+                poll_interval_seconds=0,
             )
 
     assert result == {"ok": True, "tx_hash": "abc123", "error": ""}
@@ -312,6 +317,7 @@ async def test_submit_signed_transaction_returns_error_when_send_fails():
             result = await submit_signed_transaction(
                 rpc_url="https://soroban-rpc.mainnet.stellar.gateway.fm",
                 signed_xdr="AAAAAA==",
+                poll_interval_seconds=0,
             )
 
     assert result == {"ok": False, "tx_hash": "", "error": "Sending transaction failed"}
