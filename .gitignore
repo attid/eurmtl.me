@@ -135,6 +135,9 @@ dmypy.json
 /static/qr/*
 /static/tailscale*.deb
 /localdoc/
+
+# agy review drafts
+docs/drafts/
 .claude/
 .belief_map.sexp
 .belief_map_cache.json
