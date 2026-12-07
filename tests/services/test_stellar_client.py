@@ -12,6 +12,7 @@ from stellar_sdk import (
     ClaimClaimableBalance,
     CreateClaimableBalance,
     Keypair,
+    LiquidityPoolAsset,
     LiquidityPoolDeposit,
     LiquidityPoolWithdraw,
     ManageData,
@@ -32,6 +33,7 @@ from services.stellar_client import (
     decode_flags,
     float2str,
     get_pool_data,
+    pool_data_usable,
     process_xdr_transaction,
     stellar_build_xdr,
     xdr_to_uri,
@@ -67,6 +69,33 @@ async def test_get_pool_data_returns_safe_fallback_when_horizon_pool_missing():
         "total_shares": 0,
         "LiquidityPoolAsset": None,
     }
+
+
+def test_pool_data_usable_rejects_fallback():
+    """Заглушка get_pool_data не годится для билдера: на ней делили на ноль
+    (EURMTL_ME-24); реальные данные пула — годятся."""
+    fallback = {
+        "price": 1.0,
+        "reserves": [{"amount": "0"}, {"amount": "0"}],
+        "total_shares": 0,
+        "LiquidityPoolAsset": None,
+    }
+    real = {
+        **fallback,
+        "total_shares": 48045.3498492,
+        "reserves": [
+            {"asset": "native", "amount": "151349.5107366"},
+            {"asset": "USDM", "amount": "19506.1995747"},
+        ],
+        "LiquidityPoolAsset": LiquidityPoolAsset(
+            asset_a=Asset.native(),
+            asset_b=Asset("USDM", Keypair.random().public_key),
+        ),
+    }
+
+    assert not pool_data_usable(fallback)
+    assert not pool_data_usable({**real, "total_shares": 0})
+    assert pool_data_usable(real)
 
 
 class TestFloatToString:
