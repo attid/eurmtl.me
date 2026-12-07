@@ -76,6 +76,17 @@ async def check_publish_state(tx_hash: str) -> tuple[int, str]:
         return 0, "Unknown"
 
 
+def _asset_from_horizon(value: str) -> Asset:
+    """Актив из строки резервов Horizon: "native" для XLM, иначе "CODE:ISSUER".
+
+    Asset("native", None) и Asset(code, None) stellar_sdk отвергает — именно
+    так get_pool_data падал для всех пулов с XLM (EURMTL_ME-24)."""
+    if value == "native":
+        return Asset.native()
+    code, _, issuer = value.partition(":")
+    return Asset(code, issuer)
+
+
 async def get_pool_data(pool_id: str) -> dict:
     """Get current pool data from Horizon including price and reserves"""
     try:
@@ -89,29 +100,17 @@ async def get_pool_data(pool_id: str) -> dict:
                 b_amount = float(reserves[1]["amount"])
                 price = a_amount / b_amount if b_amount > 0 else 1.0
 
-                # Создаем объекты Asset из строк в формате "CODE:ISSUER"
-                asset_a_parts = reserves[0]["asset"].split(":")
-                asset_b_parts = reserves[1]["asset"].split(":")
-
-                asset_a = Asset(
-                    asset_a_parts[0],
-                    asset_a_parts[1] if len(asset_a_parts) > 1 else None,
-                )
-                asset_b = Asset(
-                    asset_b_parts[0],
-                    asset_b_parts[1] if len(asset_a_parts) > 1 else None,
-                )
-
                 return {
                     "price": price,
                     "reserves": reserves,
                     "total_shares": float(pool["total_shares"]),
                     "LiquidityPoolAsset": LiquidityPoolAsset(
-                        asset_a=asset_a, asset_b=asset_b
+                        asset_a=_asset_from_horizon(reserves[0]["asset"]),
+                        asset_b=_asset_from_horizon(reserves[1]["asset"]),
                     ),
                 }
     except Exception as e:
-        logger.warning(f"Failed to get pool data: {e}")
+        logger.warning(f"Failed to get pool data {pool_id}: {e}")
     return {
         "price": 1.0,
         "reserves": [{"amount": "0"}, {"amount": "0"}],
