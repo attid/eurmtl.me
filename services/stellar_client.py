@@ -122,6 +122,10 @@ async def get_pool_data(pool_id: str) -> dict:
 
 @async_cache_with_ttl(ttl_seconds=900)
 async def check_asset(asset):
+    # Native XLM has no issuer and is not listed by Horizon /assets (only
+    # issued credit assets are), so there is nothing to check here.
+    if asset.is_native():
+        return ""
     try:
         response = await http_session_manager.get_web_request(
             "GET",
