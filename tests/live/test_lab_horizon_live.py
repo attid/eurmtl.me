@@ -116,6 +116,36 @@ async def test_live_build_swap_strict_receive_with_custom_source_account(client)
 
 
 @pytest.mark.asyncio
+async def test_live_build_xdr_unknown_pool_returns_400(client):
+    """Пула нет в Horizon → 400 с именем пула, а не 500 (EURMTL_ME-24).
+
+    get_pool_data при сбое отдаёт заглушку с total_shares=0, билдер делил на
+    неё. Минимумы нулевые — данные пула действительно запрашиваются.
+    """
+    unknown_pool = "0" * 64
+
+    response = await client.post(
+        "/lab/build_xdr",
+        json={
+            "publicKey": FUND_ACCOUNT,
+            "operations": [
+                {
+                    "type": "liquidity_pool_withdraw",
+                    "liquidity_pool_id": unknown_pool,
+                    "amount": "1",
+                    "min_amount_a": "0",
+                    "min_amount_b": "0",
+                }
+            ],
+        },
+    )
+
+    assert response.status_code == 400
+    error = (await response.get_json())["error"]
+    assert unknown_pool in error and "not found or unavailable" in error
+
+
+@pytest.mark.asyncio
 async def test_live_build_swap_strict_receive_xdr_round_trip(client):
     """Сборка XDR на живом аккаунте -> декод -> повторная сборка."""
     operation = {

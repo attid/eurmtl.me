@@ -120,6 +120,26 @@ async def get_pool_data(pool_id: str) -> dict:
     }
 
 
+class PoolDataUnavailableError(Exception):
+    """Horizon не отдал пул (не найден или сбой запроса): строить на заглушке
+    с нулевыми резервами нельзя — EURMTL_ME-24."""
+
+
+def pool_data_usable(pool_data: dict) -> bool:
+    """True, если pool_data — реальные данные пула, а не заглушка get_pool_data."""
+    return pool_data["LiquidityPoolAsset"] is not None and pool_data["total_shares"] > 0
+
+
+async def get_pool_data_or_fail(pool_id: str) -> dict:
+    """Данные пула для билдера транзакций; заглушка — ошибка с именем пула."""
+    pool_data = await get_pool_data(pool_id)
+    if not pool_data_usable(pool_data):
+        raise PoolDataUnavailableError(
+            f"Liquidity pool {pool_id} not found or unavailable (Horizon returned no data)"
+        )
+    return pool_data
+
+
 @async_cache_with_ttl(ttl_seconds=900)
 async def check_asset(asset):
     # Native XLM has no issuer and is not listed by Horizon /assets (only
@@ -1217,7 +1237,7 @@ async def stellar_build_xdr(data):
             max_price = float(operation["max_price"])
 
             if min_price == 0 or max_price == 0:
-                pool_data = await get_pool_data(operation["liquidity_pool_id"])
+                pool_data = await get_pool_data_or_fail(operation["liquidity_pool_id"])
                 current_price = pool_data["price"]
                 if min_price == 0:
                     min_price = current_price * 0.95
@@ -1237,7 +1257,7 @@ async def stellar_build_xdr(data):
             min_amount_b = float(operation["min_amount_b"])
 
             if min_amount_a == 0 or min_amount_b == 0:
-                pool_data = await get_pool_data(operation["liquidity_pool_id"])
+                pool_data = await get_pool_data_or_fail(operation["liquidity_pool_id"])
                 share_ratio = float(operation["amount"]) / pool_data["total_shares"]
 
                 if min_amount_a == 0:
@@ -1255,7 +1275,7 @@ async def stellar_build_xdr(data):
                 source=source_account,
             )
         if operation["type"] == "liquidity_pool_trustline":
-            pool_data = await get_pool_data(operation["liquidity_pool_id"])
+            pool_data = await get_pool_data_or_fail(operation["liquidity_pool_id"])
             transaction.append_change_trust_op(
                 asset=pool_data["LiquidityPoolAsset"],
                 source=source_account,

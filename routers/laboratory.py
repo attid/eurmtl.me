@@ -16,7 +16,12 @@ from services.xdr_parser import (
     update_memo_in_xdr,
     decode_data_value,
 )
-from services.stellar_client import stellar_build_xdr, decode_asset, float2str
+from services.stellar_client import (
+    PoolDataUnavailableError,
+    stellar_build_xdr,
+    decode_asset,
+    float2str,
+)
 from other.web_tools import http_session_manager
 
 blueprint = Blueprint("lab", __name__)
@@ -555,7 +560,10 @@ async def cmd_build_xdr():
     if error:
         return jsonify({"error": error}), 400
 
-    xdr = await stellar_build_xdr(data)
+    try:
+        xdr = await stellar_build_xdr(data)
+    except PoolDataUnavailableError as e:
+        return jsonify({"error": str(e)}), 400
     return jsonify({"xdr": xdr})
 
 

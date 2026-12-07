@@ -113,6 +113,9 @@ Validation and error responses:
 - memo_hash keeps the legacy 200 reply {"error": "Bad memo hash. Must be 64 bytes hex string"}
   for invalid or non-string memo values.
 - Unknown operation types are still ignored by the builder (no error).
+- A liquidity pool Horizon does not know or returns no data for (withdraw/deposit
+  with zero min amounts/prices, trustline) returns HTTP 400
+  {"error": "Liquidity pool <id> not found or unavailable (Horizon returned no data)"}.
 
 Supported operation types:
 
