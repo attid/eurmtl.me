@@ -10,7 +10,7 @@ This module contains async tests for:
 import pytest
 from unittest.mock import patch, AsyncMock, MagicMock
 from sqlalchemy import select
-from stellar_sdk import Keypair
+from stellar_sdk import Asset, Keypair
 
 from services.stellar_client import (
     _fetch_account,
@@ -562,7 +562,7 @@ class TestAccountHelpers:
     @pytest.mark.asyncio
     async def test_check_asset_and_fund_signers(self):
         asset = User
-        asset_obj = MagicMock(code="USD", issuer=Keypair.random().public_key)
+        asset_obj = Asset("USD", Keypair.random().public_key)
         signer_key = Keypair.random().public_key
         success_response = MagicMock(
             status=200,
@@ -595,10 +595,20 @@ class TestAccountHelpers:
             ),
         ):
             assert await check_asset(asset_obj) == ""
-            missing = await check_asset(
-                MagicMock(code="EUR", issuer=Keypair.random().public_key)
-            )
+            missing = await check_asset(Asset("EUR", Keypair.random().public_key))
             signers = await get_fund_signers.__wrapped__()
 
         assert "Asset EUR not exist" in missing
         assert signers["signers"][0]["telegram_id"] == 77
+
+
+class TestCheckAsset:
+    """Tests for check_asset: native asset must not be looked up in Horizon /assets."""
+
+    @pytest.mark.asyncio
+    async def test_check_asset_native(self):
+        # Live check of the real code, no substitutions: before the fix the
+        # request went to Horizon with asset_issuer=None (HTTP 400) and the
+        # function returned "Asset XLM not exist !".
+        assert await check_asset(Asset.native()) == ""
+        assert await check_asset.__wrapped__(Asset.native()) == ""
