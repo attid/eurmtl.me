@@ -266,7 +266,13 @@ async def prepare_contract_transaction_uri(
     }
 
 
-async def submit_signed_transaction(rpc_url: str, signed_xdr: str) -> dict:
+async def submit_signed_transaction(
+    rpc_url: str,
+    signed_xdr: str,
+    poll_attempts: int = SUBMIT_TRANSACTION_POLL_ATTEMPTS,
+    poll_interval_seconds: float = SUBMIT_TRANSACTION_POLL_INTERVAL_SECONDS,
+) -> dict:
+    """Параметры опроса — чтобы тест не ждал продовые 10 × 1 с реального sleep."""
     try:
         server = SorobanServer(rpc_url)
         transaction = TransactionEnvelope.from_xdr(
@@ -300,7 +306,7 @@ async def submit_signed_transaction(rpc_url: str, signed_xdr: str) -> dict:
                 "error": send_error,
             }
 
-        for attempt in range(SUBMIT_TRANSACTION_POLL_ATTEMPTS):
+        for attempt in range(poll_attempts):
             get_response = server.get_transaction(tx_hash)
             status = _normalize_status_name(getattr(get_response, "status", None))
             logger.info(
@@ -324,8 +330,8 @@ async def submit_signed_transaction(rpc_url: str, signed_xdr: str) -> dict:
                     "Transaction failed",
                 )
                 return {"ok": False, "tx_hash": tx_hash, "error": "Transaction failed"}
-            if attempt < SUBMIT_TRANSACTION_POLL_ATTEMPTS - 1:
-                await asyncio.sleep(SUBMIT_TRANSACTION_POLL_INTERVAL_SECONDS)
+            if attempt < poll_attempts - 1:
+                await asyncio.sleep(poll_interval_seconds)
 
         logger.info(
             "submit_signed_transaction final: ok={} tx_hash={} reason=poll_timeout_assume_sent error=",

@@ -2,9 +2,11 @@
 Fixtures for Stellar Horizon mock server.
 """
 
+import asyncio
 import socket
 import random
 import pytest
+import pytest_asyncio
 from aiohttp import web
 from .constants import (
     HORIZON_PORT_START,
@@ -46,6 +48,27 @@ class HorizonMockState:
         self.requests = []
         self.accounts = {}
         self.not_found_accounts = set()
+        # POST /transactions: ответы по сценарию, по порядку. Каждый шаг —
+        # {"delay": секунды, "status": код, "body": dict}; delay дольше
+        # клиентского таймаута имитирует молчащий Horizon (EURMTL_ME-25).
+        self.submit_script = []
+        self.submit_calls = []  # XDR, принятые POST /transactions, по порядку
+        self.transactions = {}  # hash -> ресурс транзакции (леджер)
+
+    def set_transaction(
+        self, tx_hash: str, successful: bool = True, visible_after_submits: int = 0
+    ):
+        """Транзакция в леджере двойника: GET /transactions/{hash} отдаёт её,
+        когда POST /transactions уже принимал её visible_after_submits раз
+        (0 — сразу; так имитируется «появилась в леджере к повторной отправке»)."""
+        self.transactions[tx_hash] = {
+            "id": tx_hash,
+            "hash": tx_hash,
+            "successful": successful,
+            "ledger": 12345,
+            "operation_count": 1,
+            "visible_after_submits": visible_after_submits,
+        }
 
     def set_account(self, account_id: str, balances=None, sequence="123456789"):
         """Configure mock account data."""
@@ -67,7 +90,7 @@ class HorizonMockState:
         }
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def mock_horizon(horizon_server_config):
     """
     Starts a local mock Stellar Horizon server.
@@ -131,6 +154,39 @@ async def mock_horizon(horizon_server_config):
                 "core_version": "mock",
                 "network_passphrase": "Test SDF Network ; September 2015",
             }
+        )
+
+    @routes.post("/transactions")
+    async def submit_transaction(request):
+        form = await request.post()
+        state.submit_calls.append(form.get("tx"))
+        step = (
+            state.submit_script.pop(0)
+            if state.submit_script
+            else {
+                "status": 400,
+                "body": {
+                    "title": "Script exhausted",
+                    "extras": {"result_codes": {"transaction": "tx_script_exhausted"}},
+                },
+            }
+        )
+        if step.get("delay"):
+            await asyncio.sleep(step["delay"])
+        return web.json_response(step.get("body", {}), status=step.get("status", 200))
+
+    @routes.get("/transactions/{tx_hash}")
+    async def get_transaction(request):
+        tx_hash = request.match_info["tx_hash"]
+        transaction = state.transactions.get(tx_hash)
+        if (
+            transaction
+            and len(state.submit_calls) >= transaction["visible_after_submits"]
+        ):
+            return web.json_response(transaction)
+        return web.json_response(
+            {"status": 404, "title": "Resource Missing", "detail": "Not found"},
+            status=404,
         )
 
     app = web.Application()

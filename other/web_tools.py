@@ -56,6 +56,7 @@ class HTTPSessionManager:
         headers: Optional[Dict[str, str]] = None,
         data: Optional[Union[Dict[str, Any], str]] = None,
         return_type: Optional[str] = None,  # 'json', 'text', or 'bytes'
+        timeout: Optional[float] = None,  # seconds; None = DEFAULT_TIMEOUT
     ) -> WebResponse:
         """
         Выполняет HTTP-запрос с использованием текущей сессии.
@@ -66,12 +67,15 @@ class HTTPSessionManager:
         :param headers: Заголовки запроса.
         :param data: Данные для отправки (для GET/POST).
         :param return_type: Ожидаемый тип ответа ('json', 'text' или 'bytes').
+        :param timeout: Общий таймаут запроса в секундах; None — DEFAULT_TIMEOUT.
         :return: Экземпляр WebResponse.
         """
         session = await self.get_session()
         start_time = time.monotonic()
 
-        timeout = aiohttp.ClientTimeout(total=DEFAULT_TIMEOUT)
+        timeout = aiohttp.ClientTimeout(
+            total=DEFAULT_TIMEOUT if timeout is None else timeout
+        )
 
         try:
             async with session.request(

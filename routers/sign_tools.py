@@ -24,6 +24,7 @@ from quart import (
 from services.transaction_service import TransactionService
 from services.xdr_parser import decode_xdr_to_text
 from services.stellar_client import add_transaction
+from services.transaction_submit import SENT, UNKNOWN, submit_transaction
 from other.config_reader import start_path
 from other.web_tools import http_session_manager
 
@@ -344,72 +345,46 @@ async def show_transaction(tr_hash):
     # Send logic
     send = request.args.get("send", default=None)
     if send is not None:
-        transaction_resp = None
-        try:
-            if request.args.get("random", default=None) is not None:
-                shuffle(transaction_env.signatures)
-                await flash("Signatures shuffled", "good")
+        if request.args.get("random", default=None) is not None:
+            shuffle(transaction_env.signatures)
+            await flash("Signatures shuffled", "good")
 
-            transaction_resp = await http_session_manager.get_web_request(
-                "POST",
-                "https://horizon.stellar.org/transactions/",
-                data={"tx": transaction_env.to_xdr()},
-            )
-            if transaction_resp.status == 200:
-                tx_hash = transaction_resp.data.get("hash")
-                msg = f"Successfully sent, accepted : {transaction_resp.data['successful']}"
-                if tx_hash:
-                    msg += Markup(
-                        f' <a href="https://viewer.eurmtl.me/transaction/{tx_hash}" target="_blank">View in Explorer</a>'
-                    )
-                await flash(msg, "good")
+        result = await submit_transaction(transaction_env)
+        link = Markup(
+            f' <a href="https://viewer.eurmtl.me/transaction/{result.tx_hash}" target="_blank">View in Explorer</a>'
+        )
+        if result.state == SENT:
+            if result.successful is False:
+                await flash(
+                    Markup("Sent, but the transaction failed (successful=false).")
+                    + link
+                )
             else:
-                if isinstance(transaction_resp.data, dict):
-                    await flash(
-                        f"Failed to send. {transaction_resp.data.get('extras', {}).get('result_codes')}"
-                    )
-                    result_codes = transaction_resp.data.get("extras", {}).get(
-                        "result_codes", {}
-                    )
-                    operation_results = result_codes.get("operations", [])
-
-                    for i, result in enumerate(operation_results):
-                        if result != "op_success":
-                            await flash(f"Error in operation {i}: {result}")
-                            failed_operation_dict = "<br>".join(
-                                await decode_xdr_to_text(
-                                    transaction.body, only_op_number=i
-                                )
-                            )
-                            await flash(
-                                Markup(
-                                    f"Details of failed operation: {failed_operation_dict}"
-                                )
-                            )
-                            break
-                else:
-                    logger.error(
-                        "Failed to send transaction to Stellar: unexpected response format "
-                        "(status={status}) data={data} headers={headers}",
-                        status=transaction_resp.status,
-                        data=transaction_resp.data,
-                        headers=transaction_resp.headers,
-                    )
-                    await flash(
-                        "Failed to send. Received unexpected response format from Horizon."
-                    )
-
-        except Exception as e:
-            await flash("Failed to send. The error is unclear")
-            await flash(f"{e}")
-            logger.exception(
-                "Unexpected error while sending transaction to Stellar (status={status}) data={data} "
-                "headers={headers} tx={tx}",
-                status=getattr(transaction_resp, "status", None),
-                data=getattr(transaction_resp, "data", None),
-                headers=getattr(transaction_resp, "headers", None),
-                tx=transaction_env.to_xdr(),
+                await flash(
+                    Markup(f"Successfully sent, accepted : {result.successful}") + link,
+                    "good",
+                )
+        elif result.state == UNKNOWN:
+            await flash(
+                Markup(
+                    "Sent to Horizon, but no confirmation within the timeout "
+                    f"({result.reason}). Check the status later:"
+                )
+                + link
             )
+        else:
+            await flash(f"Failed to send. {result.reason}")
+            if result.submitted:
+                await flash(link)
+            if result.failed_operations:
+                failed_operation_dict = "<br>".join(
+                    await decode_xdr_to_text(
+                        transaction.body, only_op_number=result.failed_operations[0]
+                    )
+                )
+                await flash(
+                    Markup(f"Details of failed operation: {failed_operation_dict}")
+                )
 
     return await render_template("tabler_sign_sign.html", **data)
 
