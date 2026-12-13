@@ -146,7 +146,16 @@ async def test_sealedbox_page_exposes_browser_only_crypto_tool(client):
     assert "/static/js/vendor/libsodium-sumo.js" in body
     assert "/static/js/vendor/libsodium-wrappers-sumo.js" in body
     assert "/static/js/stellar-sdk.min.js" in body
-    assert "/static/js/sealedbox.js?3" in body
+    assert '<script src="/static/js/sealedbox.js?4"></script>' in body
+    assert 'href="/static/js/sealedbox.js?4"' in body
+    assert body.count("Clear all") == 2
+    assert 'id="sealedbox-derived-key"' in body
+    assert 'id="sealedbox-show-base64"' in body
+    assert 'id="sealedbox-use-keypair"' in body
+    assert 'id="sealedbox-secret-key" type="password"' in body
+    assert 'id="sealedbox-test-secret" type="password"' in body
+    assert 'id="sealedbox-plain-error"' in body
+    assert 'id="sealedbox-cipher-error"' in body
     assert "/static/docs/stellar_sealedbox.py" in body
 
 

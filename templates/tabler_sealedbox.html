@@ -9,239 +9,206 @@
 
 {% block head_scripts %}
 <style>
-    .sealedbox-shell {
-        max-width: 980px;
-        margin: 0 auto;
+    .sealedbox-shell { max-width: 820px; margin: 0 auto; }
+    .sealedbox-shell [hidden] { display: none !important; }
+    .sealedbox-shell .sb-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: .5rem;
     }
-
+    .sealedbox-shell .input-group input { min-width: 0; }
     .sealedbox-mode .nav-link {
-        min-height: 74px;
-        border: 1px solid var(--tblr-border-color);
-        border-radius: 8px;
-        text-align: left;
+        width: 100%;
+        padding: .95rem .5rem;
+        border: 0;
+        border-bottom: 3px solid transparent;
+        border-radius: 0;
+        color: var(--tblr-secondary);
+        font-weight: 600;
     }
-
     .sealedbox-mode .nav-link.active {
-        border-color: var(--tblr-primary);
-        box-shadow: 0 0 0 1px var(--tblr-primary);
+        color: var(--tblr-primary);
+        border-color: currentColor;
     }
-
-    .sealedbox-mode-hint {
-        display: block;
-        margin-top: 2px;
-        color: var(--tblr-muted);
-        font-size: .8125rem;
-        font-weight: 400;
+    .sealedbox-shell .sb-switch {
+        display: flex;
+        padding: .2rem;
+        border-radius: .5rem;
+        background: var(--tblr-bg-surface-secondary);
     }
-
+    .sealedbox-shell .sb-switch button {
+        padding: .4rem .8rem;
+        background: transparent;
+        border: none;
+    }
+    .sealedbox-shell .sb-switch [aria-pressed="true"] {
+        color: var(--tblr-primary);
+        background: var(--tblr-bg-surface);
+        box-shadow: var(--tblr-shadow-sm);
+    }
     .sealedbox-dropzone {
         display: block;
         border: 1px dashed var(--tblr-border-color);
-        border-radius: 8px;
+        border-radius: .5rem;
         padding: 2rem 1rem;
         cursor: pointer;
         text-align: center;
-        transition: border-color .15s ease, background-color .15s ease;
     }
-
-    .sealedbox-dropzone:hover,
-    .sealedbox-dropzone.is-over {
+    .sealedbox-dropzone:hover, .sealedbox-dropzone.is-over,
+    .sealedbox-shell input[type=file]:focus-visible + label {
         border-color: var(--tblr-primary);
         background: rgba(var(--tblr-primary-rgb), .04);
     }
-
-    .sealedbox-file-chip {
-        display: none;
+    .sealedbox-shell .sb-output {
+        background: rgba(var(--tblr-success-rgb), .04);
+        border-top: 1px solid var(--tblr-border-color);
+        overflow-wrap: anywhere;
     }
-
-    .sealedbox-file-chip.is-visible {
-        display: flex;
+    .sealedbox-shell summary { cursor: pointer; font-weight: 500; }
+    .sealedbox-shell textarea { resize: vertical; }
+    @media (max-width: 575px) {
+        .sealedbox-shell .sb-actions .btn-primary { flex: 1; }
+        .sealedbox-shell .sb-switch button { padding: .45rem .65rem; }
     }
 </style>
 {% endblock %}
 
 {% block content %}
 <div id="sealedbox-app" class="sealedbox-shell">
-    <div class="alert alert-dark" role="alert">
-        <div class="d-flex gap-3">
-            <i class="ti ti-shield-lock icon alert-icon mt-1"></i>
-            <div>
-                <strong>Everything happens locally in your browser.</strong>
-                <div class="text-secondary">
-                    Files, text, and secret keys stay in this tab. The server only serves this page and static scripts, so the page can be saved and used offline.
-                </div>
-            </div>
-        </div>
+    <div class="sb-row mb-3">
+        <span class="text-secondary">Encrypt and decrypt messages or files using Stellar keys.</span>
+        <span class="badge bg-green-lt"><i class="ti ti-shield-lock me-1"></i>Local processing</span>
     </div>
-
-    <ul class="nav nav-pills nav-fill sealedbox-mode mb-4" id="sealedbox-mode-tabs" data-bs-toggle="tabs" role="tablist">
-        <li class="nav-item" role="presentation">
-            <a href="#sealedbox-encrypt" class="nav-link active" data-bs-toggle="tab" aria-selected="true" role="tab">
-                <span class="fw-semibold"><i class="ti ti-lock me-1"></i>Encrypt</span>
-                <span class="sealedbox-mode-hint">Recipient public key is enough</span>
-            </a>
-        </li>
-        <li class="nav-item" role="presentation">
-            <a href="#sealedbox-decrypt" class="nav-link" data-bs-toggle="tab" aria-selected="false" role="tab">
-                <span class="fw-semibold"><i class="ti ti-lock-open me-1"></i>Decrypt</span>
-                <span class="sealedbox-mode-hint">Your secret seed is required</span>
-            </a>
-        </li>
-    </ul>
-
-    <div class="tab-content mb-4">
-        <div class="tab-pane active show" id="sealedbox-encrypt" role="tabpanel">
-            <section class="border rounded p-3 p-md-4">
-                <div class="mb-3">
-                    <label class="form-label" for="sealedbox-public-key">Recipient public key</label>
-                    <div class="input-icon">
-                        <input class="form-control font-monospace" id="sealedbox-public-key" autocomplete="off" spellcheck="false" placeholder="G...">
-                        <span class="input-icon-addon"><i class="ti ti-key"></i></span>
-                    </div>
-                    <div class="form-hint" id="sealedbox-public-key-hint">Starts with G, 56 characters.</div>
-                </div>
-
-                <div class="btn-list mb-3" role="group" aria-label="Encrypt input type">
-                    <button class="btn btn-primary" id="sealedbox-plain-text-mode" type="button">
-                        <i class="ti ti-align-left me-1"></i>Text
-                    </button>
-                    <button class="btn btn-outline-primary" id="sealedbox-plain-file-mode" type="button">
-                        <i class="ti ti-file me-1"></i>File
-                    </button>
-                </div>
-
-                <div id="sealedbox-plain-text-panel">
-                    <label class="form-label" for="sealedbox-plain-text">Text to encrypt</label>
-                    <textarea class="form-control font-monospace" id="sealedbox-plain-text" rows="8" spellcheck="false" placeholder="Message only the recipient can read..."></textarea>
-                </div>
-
-                <div id="sealedbox-plain-file-panel" class="d-none">
-                    <label class="form-label" for="sealedbox-plain-file">File to encrypt</label>
-                    <label class="sealedbox-dropzone" id="sealedbox-plain-file-dropzone" for="sealedbox-plain-file">
-                        <i class="ti ti-upload fs-1 text-primary"></i>
-                        <span class="d-block fw-semibold mt-2">Drop a file here</span>
-                        <span class="d-block text-secondary">or click to choose one</span>
-                    </label>
-                    <input class="visually-hidden" id="sealedbox-plain-file" type="file">
-                    <div class="sealedbox-file-chip align-items-center gap-2 border rounded p-2 mt-2" id="sealedbox-plain-file-chip">
-                        <i class="ti ti-file text-primary"></i>
-                        <div class="text-truncate">
-                            <div class="fw-semibold text-truncate" id="sealedbox-plain-file-name"></div>
-                            <div class="text-secondary small" id="sealedbox-plain-file-size"></div>
-                        </div>
-                        <button class="btn btn-icon btn-sm ms-auto" id="sealedbox-plain-file-clear" type="button" aria-label="Remove file">
-                            <i class="ti ti-x"></i>
-                        </button>
-                    </div>
-                </div>
-
-                <div class="btn-list mt-4">
-                    <button class="btn btn-primary" id="sealedbox-encrypt-button" type="button">
-                        <span class="spinner-border spinner-border-sm me-2 d-none" aria-hidden="true"></span>
-                        <i class="ti ti-lock me-1"></i>Encrypt
-                    </button>
-                    <button class="btn btn-outline-secondary" id="sealedbox-clear-button" type="button">
-                        <i class="ti ti-eraser me-1"></i>Clear
-                    </button>
-                </div>
-            </section>
-        </div>
-
-        <div class="tab-pane" id="sealedbox-decrypt" role="tabpanel">
-            <section class="border rounded p-3 p-md-4">
-                <div class="mb-3">
-                    <label class="form-label" for="sealedbox-secret-key">Your secret seed</label>
-                    <div class="input-group">
-                        <input class="form-control font-monospace" id="sealedbox-secret-key" type="password" autocomplete="off" spellcheck="false" placeholder="S...">
-                        <button class="btn btn-icon" id="sealedbox-secret-toggle" type="button" aria-label="Show or hide secret seed">
-                            <i class="ti ti-eye"></i>
-                        </button>
-                    </div>
-                    <div class="form-hint" id="sealedbox-secret-key-hint">Starts with S. It never leaves this tab.</div>
-                </div>
-
-                <button class="btn btn-outline-secondary mb-3" id="sealedbox-public-from-secret" type="button">
-                    <i class="ti ti-arrow-up-right me-1"></i>Fill recipient public key from this seed
+    <div class="border rounded">
+        <ul class="nav nav-fill sealedbox-mode border-bottom" id="sealedbox-mode-tabs" role="tablist">
+            {% for mode, icon in [('encrypt', 'lock'), ('decrypt', 'lock-open')] %}
+            <li class="nav-item" role="presentation">
+                <button type="button" id="sealedbox-{{ mode }}-tab" data-bs-toggle="tab"
+                        data-bs-target="#sealedbox-{{ mode }}" class="nav-link {{ 'active' if loop.first }}"
+                        role="tab" aria-controls="sealedbox-{{ mode }}" aria-selected="{{ 'true' if loop.first else 'false' }}">
+                    <i class="ti ti-{{ icon }} me-2"></i>{{ mode|capitalize }}
                 </button>
-
-                <div class="btn-list mb-3" role="group" aria-label="Decrypt input type">
-                    <button class="btn btn-primary" id="sealedbox-cipher-text-mode" type="button">
-                        <i class="ti ti-align-left me-1"></i>Text
-                    </button>
-                    <button class="btn btn-outline-primary" id="sealedbox-cipher-file-mode" type="button">
-                        <i class="ti ti-file me-1"></i>File
-                    </button>
+            </li>
+            {% endfor %}
+        </ul>
+        <div class="tab-content">
+            {% for mode, prefix, key in [('encrypt', 'plain', 'public'), ('decrypt', 'cipher', 'secret')] %}
+            {% set encrypt = mode == 'encrypt' %}
+            {% set id = 'sealedbox-' ~ prefix %}
+            <section id="sealedbox-{{ mode }}" class="tab-pane p-3 p-md-4 {{ 'active show' if encrypt }}"
+                     role="tabpanel" aria-labelledby="sealedbox-{{ mode }}-tab">
+                <div class="sb-row mb-2">
+                    <label class="form-label mb-0" for="sealedbox-{{ key }}-key">{{ 'Recipient public key' if encrypt else 'Your secret seed' }}</label>
+                    <button type="button" class="btn btn-link btn-sm p-0" data-clear="{{ key }}-key">Clear</button>
                 </div>
-
-                <div id="sealedbox-cipher-text-panel">
-                    <label class="form-label" for="sealedbox-cipher-text">Ciphertext base64</label>
-                    <textarea class="form-control font-monospace" id="sealedbox-cipher-text" rows="8" spellcheck="false" placeholder="Paste base64 sealed box..."></textarea>
+                <div class="input-group">
+                    <input class="form-control font-monospace" id="sealedbox-{{ key }}-key" type="{{ 'text' if encrypt else 'password' }}"
+                           aria-describedby="sealedbox-{{ key }}-key-hint" autocomplete="off" spellcheck="false" placeholder="{{ 'G…' if encrypt else 'S…' }}">
+                    {% if not encrypt %}
+                    <button class="btn btn-icon" type="button" id="sealedbox-secret-toggle" data-reveal="secret-key" aria-label="Show secret seed">
+                        <i class="ti ti-eye"></i>
+                    </button>
+                    {% endif %}
+                    <button class="btn" type="button" data-paste="{{ key }}-key"><i class="ti ti-clipboard me-1"></i>Paste</button>
                 </div>
-
-                <div id="sealedbox-cipher-file-panel" class="d-none">
-                    <label class="form-label" for="sealedbox-cipher-file">Ciphertext file</label>
-                    <label class="sealedbox-dropzone" id="sealedbox-cipher-file-dropzone" for="sealedbox-cipher-file">
-                        <i class="ti ti-upload fs-1 text-primary"></i>
-                        <span class="d-block fw-semibold mt-2">Drop a .ssb file here</span>
-                        <span class="d-block text-secondary">or click to choose one</span>
-                    </label>
-                    <input class="visually-hidden" id="sealedbox-cipher-file" type="file">
-                    <div class="sealedbox-file-chip align-items-center gap-2 border rounded p-2 mt-2" id="sealedbox-cipher-file-chip">
-                        <i class="ti ti-file-text text-primary"></i>
-                        <div class="text-truncate">
-                            <div class="fw-semibold text-truncate" id="sealedbox-cipher-file-name"></div>
-                            <div class="text-secondary small" id="sealedbox-cipher-file-size"></div>
-                        </div>
-                        <button class="btn btn-icon btn-sm ms-auto" id="sealedbox-cipher-file-clear" type="button" aria-label="Remove file">
-                            <i class="ti ti-x"></i>
-                        </button>
+                <div class="sb-row small text-secondary mt-1">
+                    <span id="sealedbox-{{ key }}-key-hint" role="status"></span>
+                    <span id="sealedbox-{{ key }}-length"></span>
+                </div>
+                {% if not encrypt %}
+                <div class="bg-blue-lt rounded p-2 mt-2" id="sealedbox-derived" hidden>
+                    <div class="sb-row">
+                        <span>Your public key</span>
+                        <button class="btn btn-sm" type="button" data-copy="derived-key">Copy public key</button>
+                    </div>
+                    <div class="font-monospace text-break my-2" id="sealedbox-derived-key"></div>
+                    <button class="btn btn-sm" type="button" id="sealedbox-public-from-secret">Use for encryption →</button>
+                </div>
+                {% endif %}
+                <div class="sb-row border-top pt-3 mt-3 mb-2">
+                    <label class="form-label mb-0" for="{{ id }}-text" id="{{ id }}-label"></label>
+                    <div class="sb-switch" role="group" aria-label="{{ mode|capitalize }} input type">
+                        <button class="btn btn-sm" id="{{ id }}-text-mode" type="button" aria-pressed="true"><i class="ti ti-align-left me-1"></i>Text</button>
+                        <button class="btn btn-sm" id="{{ id }}-file-mode" type="button" aria-pressed="false"><i class="ti ti-file me-1"></i>File</button>
                     </div>
                 </div>
-
-                <div class="btn-list mt-4">
-                    <button class="btn btn-primary" id="sealedbox-decrypt-button" type="button">
+                <div id="{{ id }}-text-panel">
+                    <textarea class="form-control {{ 'font-monospace' if not encrypt }}" id="{{ id }}-text" rows="5" spellcheck="false"
+                              placeholder="{{ 'Message for the recipient…' if encrypt else 'Paste Base64 ciphertext…' }}"></textarea>
+                    <div class="sb-row mt-1">
+                        <span class="small text-secondary" id="{{ id }}-count"></span>
+                        <button class="btn btn-link btn-sm p-0" type="button" data-clear="{{ prefix }}-text">Clear</button>
+                    </div>
+                </div>
+                <div id="{{ id }}-file-panel" hidden>
+                    <input class="visually-hidden" id="{{ id }}-file" type="file">
+                    <label class="sealedbox-dropzone" id="{{ id }}-file-dropzone" for="{{ id }}-file">
+                        <i class="ti ti-upload fs-1 text-primary"></i>
+                        <span class="d-block fw-semibold">{{ 'Drop a file here' if encrypt else 'Drop a .ssb file here' }}</span>
+                        <span class="text-secondary">or click to choose a file</span>
+                    </label>
+                    <div class="sb-row border rounded p-3" id="{{ id }}-file-chip" hidden>
+                        <div class="text-break">
+                            <strong id="{{ id }}-file-name"></strong>
+                            <div class="text-secondary small" id="{{ id }}-file-size"></div>
+                        </div>
+                        <button class="btn btn-sm" type="button" id="{{ id }}-file-clear">Remove</button>
+                    </div>
+                </div>
+                <div id="{{ id }}-error" role="alert" class="text-danger mt-2"></div>
+                <div class="d-flex flex-wrap gap-2 mt-3 sb-actions">
+                    <button class="btn btn-primary" id="sealedbox-{{ mode }}-button" type="button" disabled>
                         <span class="spinner-border spinner-border-sm me-2 d-none" aria-hidden="true"></span>
-                        <i class="ti ti-lock-open me-1"></i>Decrypt
+                        <span id="{{ id }}-action">{{ mode|capitalize }}</span>
                     </button>
-                    <button class="btn btn-outline-secondary" id="sealedbox-generate-key" type="button">
-                        <i class="ti ti-key me-1"></i>Generate test keypair
-                    </button>
+                    <button type="button" class="btn" data-clear-all>Clear all</button>
                 </div>
             </section>
+            {% endfor %}
         </div>
+        <section id="sealedbox-result-panel" class="sb-output p-3 p-md-4" hidden>
+            <div class="sb-row">
+                <strong class="text-success" id="sealedbox-result-status" role="status"></strong>
+                <span class="text-secondary small" id="sealedbox-result-size"></span>
+            </div>
+            <div id="sealedbox-result-name" class="fw-semibold mt-2"></div>
+            <div id="sealedbox-recipient" class="text-secondary small mt-1"></div>
+            <textarea id="sealedbox-result" aria-label="Result" class="form-control font-monospace mt-3" rows="4" spellcheck="false" readonly></textarea>
+            <div class="d-flex flex-wrap gap-2 mt-3 sb-actions">
+                <button class="btn" type="button" id="sealedbox-copy-result" data-copy="result"></button>
+                <button class="btn" type="button" id="sealedbox-download-result"></button>
+                <button class="btn btn-link" type="button" id="sealedbox-show-base64">Show Base64</button>
+            </div>
+        </section>
     </div>
-
-    <section class="border rounded p-3 p-md-4 d-none mb-4" id="sealedbox-result-panel" aria-live="polite">
-        <div class="d-flex align-items-center gap-2 mb-3">
-            <span class="status-dot status-dot-animated bg-green"></span>
-            <h3 class="h3 mb-0">Result</h3>
+    <details class="border rounded mt-3 p-3" id="sealedbox-tools">
+        <summary>Tools &amp; documentation</summary>
+        <div class="sb-row mt-3">
+            <span class="text-secondary">Try both modes with a temporary keypair.</span>
+            <button class="btn" type="button" id="sealedbox-generate-key">Generate test keypair</button>
         </div>
-        <label class="form-label" for="sealedbox-result">Base64 / text</label>
-        <textarea class="form-control font-monospace" id="sealedbox-result" rows="8" spellcheck="false" readonly></textarea>
-        <div class="form-hint" id="sealedbox-result-status"></div>
-        <div class="btn-list mt-3">
-            <button class="btn btn-outline-secondary" id="sealedbox-copy-result" type="button">
-                <i class="ti ti-copy me-1"></i>Copy
-            </button>
-            <button class="btn btn-outline-secondary" id="sealedbox-download-result" type="button" disabled>
-                <i class="ti ti-download me-1"></i>Download
-            </button>
+        <div id="sealedbox-test-pair" hidden>
+            <p class="text-warning my-2">For testing only. Do not use these keys to store funds.</p>
+            {% for name in ['public', 'secret'] %}
+            <label class="form-label" for="sealedbox-test-{{ name }}">{{ 'Public key' if name == 'public' else 'Secret seed' }}</label>
+            <div class="input-group mb-2">
+                <input class="form-control font-monospace" id="sealedbox-test-{{ name }}" type="{{ 'password' if name == 'secret' else 'text' }}" autocomplete="off" readonly>
+                {% if name == 'secret' %}
+                <button class="btn btn-icon" type="button" data-reveal="test-secret" aria-label="Show secret seed"><i class="ti ti-eye"></i></button>
+                {% endif %}
+                <button class="btn" type="button" data-copy="test-{{ name }}">Copy</button>
+            </div>
+            {% endfor %}
+            <button class="btn btn-primary" id="sealedbox-use-keypair" type="button">Use these keys</button>
         </div>
-    </section>
-
-    <section class="border rounded p-3 p-md-4">
-        <p class="mb-2">
-            Agents and scripts can use the same algorithm without this page:
-        </p>
-        <div class="btn-list">
-            <a class="btn btn-outline-primary" href="/static/docs/stellar_sealedbox.py" download>
-                <i class="ti ti-brand-python me-1"></i>Python CLI
-            </a>
-            <a class="btn btn-outline-secondary" href="/static/js/sealedbox.js?3">
-                <i class="ti ti-brand-javascript me-1"></i>Browser JS
-            </a>
+        <div class="d-flex gap-3 border-top pt-3 mt-3">
+            <a href="/static/docs/stellar_sealedbox.py" download>Python CLI ↓</a>
+            <a href="/static/js/sealedbox.js?4">Browser JS ↗</a>
         </div>
-    </section>
+    </details>
+    <p class="text-secondary small text-center mt-3 mb-0">Messages, files and keys are processed in this browser tab.</p>
 </div>
 {% endblock %}
 
@@ -249,5 +216,5 @@
 <script src="/static/js/vendor/libsodium-sumo.js"></script>
 <script src="/static/js/vendor/libsodium-wrappers-sumo.js"></script>
 <script src="/static/js/stellar-sdk.min.js"></script>
-<script src="/static/js/sealedbox.js?3"></script>
+<script src="/static/js/sealedbox.js?4"></script>
 {% endblock %}
