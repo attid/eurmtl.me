@@ -23,6 +23,11 @@ from stellar_sdk import (
     CreatePassiveSellOffer,
     ManageBuyOffer,
     Clawback,
+    BumpSequence,
+    BeginSponsoringFutureReserves,
+    EndSponsoringFutureReserves,
+    RevokeSponsorship,
+    LiquidityPoolId,
     SetTrustLineFlags,
     LiquidityPoolWithdraw,
     LiquidityPoolDeposit,
@@ -89,7 +94,7 @@ def decode_xdr_to_base64(xdr, return_json=False):
     }
 
     def serialize_asset(asset):
-        if isinstance(asset, LiquidityPoolAsset):
+        if isinstance(asset, (LiquidityPoolAsset, LiquidityPoolId)):
             return {
                 "type": "liquidity_pool_shares",
                 "liquidityPoolId": asset.liquidity_pool_id,
@@ -263,6 +268,37 @@ def decode_xdr_to_base64(xdr, return_json=False):
                 "asset": operation.asset.to_dict(),
                 "from": operation.from_.account_id,
             }
+        elif isinstance(operation, BeginSponsoringFutureReserves):
+            op_json["attributes"] = {"sponsoredId": operation.sponsored_id}
+        elif isinstance(operation, EndSponsoringFutureReserves):
+            op_json["attributes"] = {}
+        elif isinstance(operation, RevokeSponsorship):
+            attrs = {"revokeType": operation.revoke_sponsorship_type.name.lower()}
+            if operation.account_id:
+                attrs["revokeAccountId"] = operation.account_id
+            elif operation.trustline:
+                attrs["revokeTrustlineAccount"] = operation.trustline.account_id
+                attrs["revokeTrustlineAsset"] = serialize_asset(
+                    operation.trustline.asset
+                )
+            elif operation.offer:
+                attrs["revokeOfferSeller"] = operation.offer.seller_id
+                attrs["revokeOfferId"] = str(operation.offer.offer_id)
+            elif operation.data:
+                attrs["revokeDataAccount"] = operation.data.account_id
+                attrs["revokeDataName"] = operation.data.data_name
+            elif operation.claimable_balance_id:
+                attrs["revokeClaimableBalanceId"] = operation.claimable_balance_id
+            elif operation.liquidity_pool_id:
+                attrs["revokeLiquidityPoolId"] = operation.liquidity_pool_id
+            elif operation.signer:
+                attrs["revokeSignerAccount"] = operation.signer.account_id
+                attrs["revokeSignerKey"] = (
+                    operation.signer.signer_key.encoded_signer_key
+                )
+            op_json["attributes"] = attrs
+        elif isinstance(operation, BumpSequence):
+            op_json["attributes"] = {"bumpTo": str(operation.bump_to)}
         elif isinstance(operation, SetOptions):
             if operation.signer:
                 op_json["name"] = "setOptionsSigner"
@@ -271,21 +307,17 @@ def decode_xdr_to_base64(xdr, return_json=False):
                     "weight": str(operation.signer.weight),
                 }
             else:
-                if (
-                    operation.low_threshold
-                    and operation.med_threshold
-                    and operation.high_threshold
-                ):
-                    if (
-                        operation.low_threshold
-                        == operation.med_threshold
-                        == operation.high_threshold
-                    ):
-                        threshold = operation.low_threshold
-                    else:
-                        threshold = f"{operation.low_threshold}/{operation.med_threshold}/{operation.high_threshold}"
+                levels = (
+                    operation.low_threshold,
+                    operation.med_threshold,
+                    operation.high_threshold,
+                )
+                if levels[0] == levels[1] == levels[2]:
+                    threshold = levels[0]
                 else:
-                    threshold = None
+                    threshold = "/".join(
+                        "" if level is None else str(level) for level in levels
+                    )
                 op_json["attributes"] = {
                     "master": operation.master_weight,
                     "threshold": threshold,
