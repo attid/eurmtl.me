@@ -1,5 +1,6 @@
 import json
 import logging
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional, List, Dict, Any, Tuple
 
@@ -23,6 +24,38 @@ from services.stellar_client import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ListedTransaction:
+    hash: str
+    description: str
+    add_dt: datetime
+    state: int
+    source_account: str | None
+    signature_count: int
+    weights: list[tuple[str, int, int]]
+
+
+def _account_weights(
+    sources: str | None, signed: set[str]
+) -> list[tuple[str, int, int]]:
+    if not sources:
+        return []
+    try:
+        return [
+            (
+                address,
+                sum(
+                    int(signer[1]) for signer in data["signers"] if signer[0] in signed
+                ),
+                int(data["threshold"]),
+            )
+            for address, data in json.loads(sources).items()
+        ]
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+        # Older transactions may not have a usable signer snapshot.
+        return []
 
 
 class TransactionService:
@@ -410,8 +443,8 @@ class TransactionService:
 
     async def search_transactions(
         self, filters: Dict[str, Any], limit: int, offset: int
-    ) -> List[Any]:
-        return await self.repo.search_transactions(
+    ) -> list[ListedTransaction]:
+        rows = await self.repo.search_transactions(
             search_text=filters.get("text", ""),
             status=filters.get("status", -1),
             source_account=filters.get("source_account", ""),
@@ -420,6 +453,22 @@ class TransactionService:
             offset=offset,
             limit=limit,
         )
+        signed = await self.repo.visible_signers_for_page([row.hash for row in rows])
+        result = []
+        for row in rows:
+            keys = signed.get(row.hash, set())
+            result.append(
+                ListedTransaction(
+                    hash=row.hash,
+                    description=row.description,
+                    add_dt=row.add_dt,
+                    state=row.state,
+                    source_account=row.source_account,
+                    signature_count=len(keys),
+                    weights=_account_weights(row.sources, keys),
+                )
+            )
+        return result
 
     @async_cache_with_ttl(
         ttl_seconds=7 * 24 * 60 * 60, maxsize=30

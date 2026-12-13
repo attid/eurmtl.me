@@ -56,6 +56,16 @@ class Transactions(Base):
     owner_id = Column("owner_id", BigInteger(), nullable=True)
 
 
+class TransactionAnalysis(Base):
+    __tablename__ = "t_transaction_analysis"
+    hash = Column(
+        String(64),
+        ForeignKey("t_transactions.hash", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    snapshot = Column(Text(), nullable=False)
+
+
 class Signers(Base):
     __tablename__ = "t_signers"
     id = Column("id", Integer(), primary_key=True)

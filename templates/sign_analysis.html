@@ -1,0 +1,31 @@
+<section id="sign-review" hidden
+         data-url="{{ url_for('sign_tools.transaction_analysis', tr_hash=tx_hash|default(none)) }}"
+         data-member="{{ 1 if session.get('userdata', {}).get('id') else 0 }}">
+    <div class="review-head">
+        <h3 class="card-title mb-0">Transaction details</h3>
+        <span class="badge bg-blue-lt">Stellar Mainnet</span>
+    </div>
+    <dl id="transaction-meta"></dl>
+    <div class="analysis-panel">
+        <div class="review-head">
+            <div><strong>Network analysis</strong>
+                <div class="text-secondary small" id="checked-at"></div>
+            </div>
+            <button type="button" class="btn" id="analyze">Run analysis</button>
+        </div>
+        <div id="analysis-feedback" role="status"></div>
+        <div id="analysis-issues"></div>
+        <div id="analysis-login" hidden class="mt-2"><a href="/login">Log in</a> to refresh the saved analysis.</div>
+    </div>
+    <div class="review-head my-3">
+        <h3 id="operation-count" class="card-title mb-0"></h3>
+        <div class="btn-group" id="review-modes">
+            {% for mode in ['Decoded', 'Text', 'JSON', 'XDR'] %}
+            <button type="button" class="btn btn-sm" data-view="{{ mode }}">{{ mode }}</button>
+            {% endfor %}
+        </div>
+    </div>
+    <div id="operation-list"></div>
+    <pre id="review-text" hidden></pre>
+    <div id="review-json" hidden></div>
+</section>

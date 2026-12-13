@@ -1,0 +1,56 @@
+.tx-toolbar, .tx-account, .tx-meta {
+    display: flex;
+    align-items: center;
+    gap: .75rem;
+}
+.tx-toolbar, .tx-meta { flex-wrap: wrap; }
+.tx-toolbar, .tx-account { justify-content: space-between; }
+.tx-filters {
+    margin-top: 1.25rem;
+    padding: 1rem;
+    border-radius: .6rem;
+    background: var(--tblr-bg-surface-secondary, #f6f8fb);
+}
+.tx-fields {
+    display: grid;
+    grid-template-columns: 1fr 11rem auto auto;
+    align-items: end;
+    gap: 1rem;
+}
+.tx-filters summary { cursor: pointer; color: var(--tblr-primary); }
+.tx-columns, .tx-item {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(18rem, 30%) 7rem;
+    align-items: center;
+    gap: 1.5rem;
+    padding: 1rem .5rem;
+    border-bottom: 1px solid var(--tblr-border-color, #dce2eb);
+}
+.tx-columns { margin-top: .5rem; padding-bottom: .6rem; }
+.tx-columns span:last-child, .tx-state { justify-self: end; }
+.tx-state { padding: .35rem .55rem; }
+.tx-item:hover { background: var(--tblr-bg-surface-secondary, #f6f8fb); }
+.tx-title { color: var(--tblr-body-color); font-weight: 500; overflow-wrap: anywhere; line-height: 1.5; }
+.tx-title::after { content: " →"; color: var(--tblr-primary); white-space: nowrap; }
+.tx-title:hover { color: var(--tblr-primary); }
+.tx-meta { font-size: .8rem; margin-top: .35rem; row-gap: .2rem; }
+.tx-weights { display: grid; gap: .45rem; font-size: .83rem; font-variant-numeric: tabular-nums; }
+.tx-address { font-family: var(--tblr-font-monospace, monospace); }
+.tx-account progress { flex: 1; width: 0; height: .55rem; accent-color: var(--tblr-primary); }
+.tx-account progress.reached { accent-color: var(--tblr-success); }
+@media (max-width: 991px) {
+    .tx-fields { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 767px) {
+    .tx-columns { display: none; }
+    .tx-item { grid-template-columns: minmax(0, 1fr) auto; gap: .65rem; padding-inline: 0; }
+    .tx-info { display: contents; }
+    .tx-title { grid-column: 1 / -1; }
+    .tx-state { grid-row: 2; grid-column: 2; }
+    .tx-meta { margin-top: 0; gap: .25rem .5rem; }
+    .tx-weights { grid-column: 1 / -1; }
+    .tx-weights:empty { display: none; }
+    .tx-toolbar { font-size: .85rem; }
+    .tx-fields { gap: .75rem; }
+    .tx-fields > :first-child, .tx-fields > :last-child { grid-column: 1 / -1; }
+}
