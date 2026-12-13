@@ -141,6 +141,10 @@ async def get_pool_data_or_fail(pool_id: str) -> dict:
 
 @async_cache_with_ttl(ttl_seconds=900)
 async def check_asset(asset):
+    return await check_asset_fresh(asset, strict=False)
+
+
+async def check_asset_fresh(asset, *, strict=True):
     # Native XLM has no issuer and is not listed by Horizon /assets (only
     # issued credit assets are), so there is nothing to check here.
     if asset.is_native():
@@ -151,14 +155,18 @@ async def check_asset(asset):
             f"https://horizon.stellar.org/assets?asset_code={asset.code}&asset_issuer={asset.issuer}",
             return_type="json",
         )
+        if strict and response.status != 200:
+            raise ConnectionError("Horizon assets unavailable")
         if response.status == 200 and response.data["_embedded"]["records"]:
             return ""
     except Exception as e:
+        if strict:
+            raise ConnectionError("Horizon assets unavailable") from e
         logger.warning(f"Error checking asset: {e}")
     return f'<div style="color: red;">Asset {asset.code} not exist ! </div>'
 
 
-async def _fetch_account(account_id):
+async def _fetch_account(account_id, *, strict=False):
     try:
         response = await http_session_manager.get_web_request(
             "GET",
@@ -167,7 +175,11 @@ async def _fetch_account(account_id):
         )
         if response.status == 200:
             return response.data
+        if strict and response.status != 404:
+            raise ConnectionError("Horizon accounts unavailable")
     except Exception as e:
+        if strict:
+            raise ConnectionError("Horizon accounts unavailable") from e
         logger.warning(f"Error getting account {account_id}: {e}")
     return {"balances": []}
 
@@ -177,8 +189,8 @@ async def get_account(account_id):
     return await _fetch_account(account_id)
 
 
-async def get_account_fresh(account_id):
-    return await _fetch_account(account_id)
+async def get_account_fresh(account_id, *, strict=False):
+    return await _fetch_account(account_id, strict=strict)
 
 
 async def get_available_balance_str(account_id: str) -> str:
@@ -187,7 +199,15 @@ async def get_available_balance_str(account_id: str) -> str:
     and returns it as a formatted string.
     Returns an empty string if the account is not found or an error occurs.
     """
-    account_info = await get_account(account_id)
+    return format_available_balance(await get_account(account_id))
+
+
+def format_available_balance(account_info: dict) -> str:
+    amount = available_xlm(account_info)
+    return f"(свободно {amount} XLM)" if amount else ""
+
+
+def available_xlm(account_info: dict) -> str:
     if not account_info or "balances" not in account_info:
         return ""
 
@@ -213,10 +233,12 @@ async def get_available_balance_str(account_id: str) -> str:
         if available_balance < 0:
             available_balance = 0
 
-        return f"(свободно {float2str(available_balance)} XLM)"
+        return float2str(available_balance)
 
     except (ValueError, KeyError) as e:
-        logger.warning(f"Failed to calculate available balance for {account_id}: {e}")
+        logger.warning(
+            f"Failed to calculate available balance for {account_info.get('id')}: {e}"
+        )
         return ""
 
 

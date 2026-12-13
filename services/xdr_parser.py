@@ -35,6 +35,9 @@ from other.grist_cache import grist_cache
 from other.stellar_soroban import read_token_contract_display_name
 from services.stellar_client import (
     get_available_balance_str,
+    available_xlm,
+    format_available_balance,
+    check_asset_fresh,
     check_asset,
     get_account,
     get_pool_data,
@@ -404,9 +407,9 @@ class SimulatedLedger:
         self.accounts = {}  # account_id -> account_data from Horizon
         self.new_assets = set()  # set of "asset_code:asset_issuer"
 
-    async def prefetch_accounts(self, account_ids: set):
+    async def prefetch_accounts(self, account_ids: set, load=None):
         """Fetches initial account states from Horizon in parallel."""
-        tasks = [get_account(acc_id) for acc_id in account_ids]
+        tasks = [(load or get_account)(acc_id) for acc_id in account_ids]
         results = await asyncio.gather(*tasks)
         for acc_id, acc_data in zip(account_ids, results):
             if acc_data and "id" in acc_data:
@@ -788,7 +791,48 @@ def decode_scval(val):
         return f"<error decoding SCVal: {str(e)}>"
 
 
-async def decode_xdr_to_text(xdr, only_op_number=None):
+async def decode_xdr_to_text(xdr, only_op_number=None, *, analysis: dict | None = None):
+    # Keep legacy rendering intact. Record issues where they occur, before HTML formatting.
+    idx = None
+    accounts = {}
+    assets = {}
+
+    async def fresh(account_id):
+        if account_id not in accounts:
+            accounts[account_id] = await get_account_fresh(account_id, strict=True)
+        return accounts[account_id]
+
+    async def balance(account_id):
+        if analysis is None:
+            return await get_available_balance_str(account_id)
+        info = await fresh(account_id)
+        analysis["accounts"][account_id] = {
+            "available_xlm": available_xlm(info) if info.get("id") else None
+        }
+        return format_available_balance(info)
+
+    def issue(color, code, message, **details):
+        if analysis is not None:
+            analysis["issues"].append(
+                {
+                    "level": "error" if color == "red" else "warning",
+                    "operation": idx,
+                    "code": code,
+                    "message": message,
+                    **details,
+                }
+            )
+        return f'<div style="color: {color};">{message}</div>'
+
+    async def asset_check(asset, opening=False):
+        if analysis is None:
+            return await check_asset(asset)
+        if asset not in assets:
+            assets[asset] = await check_asset_fresh(asset)
+        if assets[asset] and not opening:
+            issue("red", "asset_missing", f"Asset {asset.code} not found")
+        return assets[asset]
+
     result = []
     data_exist = False
 
@@ -869,9 +913,7 @@ async def decode_xdr_to_text(xdr, only_op_number=None):
     transaction = _parse_transaction_envelope(xdr)
     sequence = transaction.transaction.sequence
 
-    balance_str = await get_available_balance_str(
-        transaction.transaction.source.account_id
-    )
+    balance_str = await balance(transaction.transaction.source.account_id)
     result.append(f"Sequence Number {sequence} {balance_str}")
 
     # Проверяем наличие других транзакций с таким же sequence
@@ -883,6 +925,13 @@ async def decode_xdr_to_text(xdr, only_op_number=None):
         same_sequence_txs = await repo.get_by_sequence(sequence, exclude_hash)
 
         if same_sequence_txs:
+            if analysis is not None:
+                issue(
+                    "orange",
+                    "same_sequence",
+                    "Другие транзакции с этим sequence",
+                    hashes=[tx.hash for tx in same_sequence_txs],
+                )
             links = [
                 f'<a href="https://eurmtl.me/sign_tools/{tx.hash}">{tx.description[:10]}...</a>'
                 for tx in same_sequence_txs
@@ -891,10 +940,14 @@ async def decode_xdr_to_text(xdr, only_op_number=None):
                 f'<div style="color: orange;">Другие транзакции с этим sequence: {", ".join(links)} </div>'
             )
 
-    account_info = await get_account_fresh(transaction.transaction.source.account_id)
+    account_info = await (fresh if analysis is not None else get_account_fresh)(
+        transaction.transaction.source.account_id
+    )
     if "sequence" not in account_info:
         result.append(
-            '<div style="color: red;">Аккаунт не найден или не содержит sequence</div>'
+            issue(
+                "red", "missing_sequence", "Аккаунт не найден или не содержит sequence"
+            )
         )
         return result
     server_sequence = int(account_info["sequence"])
@@ -904,16 +957,24 @@ async def decode_xdr_to_text(xdr, only_op_number=None):
         diff = sequence - expected_sequence
         if diff < 0:
             result.append(
-                f'<div style="color: red;">Пропущено Sequence {-diff} номеров (current: {sequence}, expected: {expected_sequence})</div>'
+                issue(
+                    "red",
+                    "sequence_used",
+                    f"Пропущено Sequence {-diff} номеров (current: {sequence}, expected: {expected_sequence})",
+                )
             )
         else:
             result.append(
-                f'<div style="color: orange;">Номер Sequence больше на {diff} (current: {sequence}, expected: {expected_sequence})</div>'
+                issue(
+                    "orange",
+                    "sequence_gap",
+                    f"Номер Sequence больше на {diff} (current: {sequence}, expected: {expected_sequence})",
+                )
             )
 
     if transaction.transaction.fee < 5000:
         result.append(
-            f'<div style="color: orange;">Bad Fee {transaction.transaction.fee}! </div>'
+            issue("orange", "low_fee", f"Bad Fee {transaction.transaction.fee}! ")
         )
     else:
         result.append(f"Fee {transaction.transaction.fee}")
@@ -935,6 +996,12 @@ async def decode_xdr_to_text(xdr, only_op_number=None):
         elif max_time_dt.date() == now_dt.date():
             color = 'style="color: orange;"'  # Время сегодня
 
+        if analysis is not None and color:
+            issue(
+                "red" if max_time_dt < now_dt else "orange",
+                "max_time",
+                f"MaxTime {human_readable_time} UTC",
+            )
         result.append(f"<span {color}>MaxTime ! {human_readable_time} UTC</span>")
 
     result.append(
@@ -995,7 +1062,9 @@ async def decode_xdr_to_text(xdr, only_op_number=None):
                 all_account_ids.add(asset.issuer)
 
     simulated_ledger = SimulatedLedger()
-    await simulated_ledger.prefetch_accounts(all_account_ids)
+    await simulated_ledger.prefetch_accounts(
+        all_account_ids, fresh if analysis is not None else None
+    )
     # --- End Simulation Setup ---
 
     for idx, operation in enumerate(transaction.transaction.operations):
@@ -1015,7 +1084,7 @@ async def decode_xdr_to_text(xdr, only_op_number=None):
             else transaction.transaction.source.account_id
         )
         if operation.source:
-            balance_str = await get_available_balance_str(op_source_id)
+            balance_str = await balance(op_source_id)
             result.append(
                 f"*** для аккаунта {address_id_to_link(op_source_id)} {balance_str}"
             )
@@ -1031,7 +1100,7 @@ async def decode_xdr_to_text(xdr, only_op_number=None):
             if not operation.asset.is_native():
                 # Check asset existence
                 if not simulated_ledger.is_asset_new(operation.asset):
-                    check_res = await check_asset(operation.asset)
+                    check_res = await asset_check(operation.asset)
                     if check_res:
                         result.append(check_res)
 
@@ -1045,7 +1114,11 @@ async def decode_xdr_to_text(xdr, only_op_number=None):
                     )
                     if not asset_found:
                         result.append(
-                            f'<div style="color: red;">Error: Trustline for {operation.asset.code} not found on destination account.</div>'
+                            issue(
+                                "red",
+                                "missing_trustline",
+                                f"Error: Trustline for {operation.asset.code} not found on destination account.",
+                            )
                         )
 
             # Check balance
@@ -1065,7 +1138,14 @@ async def decode_xdr_to_text(xdr, only_op_number=None):
                         break
                 if source_sum < float(operation.amount):
                     result.append(
-                        f'<div style="color: red;">Error: Not enough balance ({source_sum}) to send {operation.amount}.</div>'
+                        issue(
+                            "red",
+                            "insufficient_balance",
+                            f"Error: Not enough balance ({source_sum}) to send {operation.amount}.",
+                            asset=operation.asset.code,
+                            required=operation.amount,
+                            available=str(source_sum),
+                        )
                     )
 
             # --- State Update ---
@@ -1094,10 +1174,14 @@ async def decode_xdr_to_text(xdr, only_op_number=None):
             else:
                 # Check asset existence
                 if not simulated_ledger.is_asset_new(operation.asset):
-                    check_res = await check_asset(operation.asset)
+                    check_res = await asset_check(operation.asset, opening=True)
                     if "not exist" in check_res:
                         result.append(
-                            f'<div style="color: orange;">Инфо: Ассет {operation.asset.code} возможно создается в этой транзакции.</div>'
+                            issue(
+                                "orange",
+                                "asset_creation",
+                                f"Инфо: Ассет {operation.asset.code} возможно создается в этой транзакции.",
+                            )
                         )
                         simulated_ledger.mark_asset_as_new(operation.asset)
                     elif check_res:
@@ -1105,7 +1189,11 @@ async def decode_xdr_to_text(xdr, only_op_number=None):
 
                 if operation.asset.issuer == source_id:
                     result.append(
-                        '<div style="color: red;">MELFORMED: You can`t open trustline for yourself!</div>'
+                        issue(
+                            "red",
+                            "self_trust",
+                            "MELFORMED: You can`t open trustline for yourself!",
+                        )
                     )
 
                 if operation.limit == "0":
@@ -1190,9 +1278,9 @@ async def decode_xdr_to_text(xdr, only_op_number=None):
             data_exist = True
             # check valid asset
             if not simulated_ledger.is_asset_new(operation.selling):
-                result.append(await check_asset(operation.selling))
+                result.append(await asset_check(operation.selling))
             if not simulated_ledger.is_asset_new(operation.buying):
-                result.append(await check_asset(operation.buying))
+                result.append(await asset_check(operation.buying))
 
             result.append(
                 f"    Офер на продажу {operation.amount} {await asset_to_link(operation.selling)} по цене {operation.price.n / operation.price.d} {await asset_to_link(operation.buying)}"
@@ -1223,7 +1311,11 @@ async def decode_xdr_to_text(xdr, only_op_number=None):
                 and selling_asset_issuer != op_source_id
             ):
                 result.append(
-                    f'<div style="color: red;">Error: Not enough balance to sell {selling_asset_code}! </div>'
+                    issue(
+                        "red",
+                        "insufficient_sell",
+                        f"Error: Not enough balance to sell {selling_asset_code}! ",
+                    )
                 )
 
             continue
@@ -1253,16 +1345,20 @@ async def decode_xdr_to_text(xdr, only_op_number=None):
                 and selling_asset_issuer != op_source_id
             ):
                 result.append(
-                    f'<div style="color: red;">Error: Not enough balance to sell {selling_asset_code}! </div>'
+                    issue(
+                        "red",
+                        "insufficient_sell",
+                        f"Error: Not enough balance to sell {selling_asset_code}! ",
+                    )
                 )
             continue
         if type(operation).__name__ == "ManageBuyOffer":
             data_exist = True
             # check valid asset
             if not simulated_ledger.is_asset_new(operation.selling):
-                result.append(await check_asset(operation.selling))
+                result.append(await asset_check(operation.selling))
             if not simulated_ledger.is_asset_new(operation.buying):
-                result.append(await check_asset(operation.buying))
+                result.append(await asset_check(operation.buying))
 
             result.append(
                 f"    Офер на покупку {operation.amount} {await asset_to_link(operation.buying)} по цене {operation.price.n / operation.price.d} {await asset_to_link(operation.selling)}"
@@ -1297,7 +1393,11 @@ async def decode_xdr_to_text(xdr, only_op_number=None):
                 and selling_asset_issuer != op_source_id
             ):
                 result.append(
-                    f'<div style="color: red;">Error: Not enough {selling_asset_code} to buy! Required: {required_amount_to_spend}, Available: {selling_sum}</div>'
+                    issue(
+                        "red",
+                        "insufficient_buy",
+                        f"Error: Not enough {selling_asset_code} to buy! Required: {required_amount_to_spend}, Available: {selling_sum}",
+                    )
                 )
 
             continue
@@ -1305,9 +1405,9 @@ async def decode_xdr_to_text(xdr, only_op_number=None):
             data_exist = True
             # check valid asset
             if not simulated_ledger.is_asset_new(operation.send_asset):
-                result.append(await check_asset(operation.send_asset))
+                result.append(await asset_check(operation.send_asset))
             if not simulated_ledger.is_asset_new(operation.dest_asset):
-                result.append(await check_asset(operation.dest_asset))
+                result.append(await asset_check(operation.dest_asset))
 
             result.append(
                 f"    Покупка {address_id_to_link(operation.destination.account_id)}, шлем {await asset_to_link(operation.send_asset)} {operation.send_amount} в обмен на {await asset_to_link(operation.dest_asset)} min {operation.dest_min} "
@@ -1317,9 +1417,9 @@ async def decode_xdr_to_text(xdr, only_op_number=None):
             data_exist = True
             # check valid asset
             if not simulated_ledger.is_asset_new(operation.send_asset):
-                result.append(await check_asset(operation.send_asset))
+                result.append(await asset_check(operation.send_asset))
             if not simulated_ledger.is_asset_new(operation.dest_asset):
-                result.append(await check_asset(operation.dest_asset))
+                result.append(await asset_check(operation.dest_asset))
             result.append(
                 f"    Продажа {address_id_to_link(operation.destination.account_id)}, получаем {await asset_to_link(operation.dest_asset)} {operation.dest_amount}, шлём {await asset_to_link(operation.send_asset)} max {operation.send_max} "
             )
@@ -1344,6 +1444,10 @@ async def decode_xdr_to_text(xdr, only_op_number=None):
             if issuer_account.get("flags", {}).get("auth_required"):
                 pass
             else:
+                if analysis is not None:
+                    issue(
+                        "orange", "issuer_auth", "Issuer does not require authorization"
+                    )
                 result.append(
                     f'    <div style="color: orange;">Warning: issuer {address_id_to_link(operation.asset.issuer)} '
                     f"not need auth </div>"
@@ -1409,7 +1513,11 @@ async def decode_xdr_to_text(xdr, only_op_number=None):
                         )
                         if not has_trustline:
                             result.append(
-                                f'<div style="color: red;">Error: Trustline for {asset.code} not found on source account.</div>'
+                                issue(
+                                    "red",
+                                    "missing_trustline",
+                                    f"Error: Trustline for {asset.code} not found on source account.",
+                                )
                             )
                     source_sum = 0.0
                     for b in source_account_sim.get("balances", []):
@@ -1424,6 +1532,12 @@ async def decode_xdr_to_text(xdr, only_op_number=None):
                             source_sum = float(b.get("balance", 0))
                             break
                     if source_sum < required_amount:
+                        if analysis is not None:
+                            issue(
+                                "red",
+                                "insufficient_deposit",
+                                f"Insufficient {asset.code} for deposit",
+                            )
                         result.append(
                             f'<div style="color: red;">Error: Not enough balance ({source_sum}) to deposit '
                             f"{required_amount} {await asset_to_link(asset)}.</div>"

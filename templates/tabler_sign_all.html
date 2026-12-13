@@ -1,107 +1,110 @@
 {% extends 'tabler_base.html' %}
 
 {% block page_title %}All transactions{% endblock %}
+{% block head_scripts %}<link rel="stylesheet" href="/static/css/sign_all.css?20261213-3">{% endblock %}
+
+{% macro account(address) %}
+<a class="tx-address" href="https://viewer.eurmtl.me/account/{{ address }}" target="_blank" title="{{ address }}">{{ address[:5] }}…{{ address[-5:] }}</a>
+{% endmacro %}
 
 {% block content %}
-
-{% if session['userdata'] %}
-<div class="card mb-3">
-    <div class="card-header">
-        <h3 class="card-title">Filters</h3>
+{% set states = {0: ('New', 'blue', 'clock'), 1: ('Pending', 'yellow', 'send'), 2: ('Sent', 'green', 'check'), 3: ('Cancelled', 'secondary', 'x')} %}
+{% set list_url = url_for('sign_tools.start_show_all_transactions') %}
+<div class="tx-list">
+    <div class="tx-toolbar">
+        <div>
+            <div class="subheader">Multi Sign Tools</div>
+            <strong>{% if transactions %}Transactions {{ offset + 1 }}–{{ offset + transactions|length }}{% else %}Transactions{% endif %}</strong>
+            <span class="text-secondary"> · Newest first</span>
+        </div>
+        <a class="btn btn-primary" href="{{ url_for('sign_tools.start_add_transaction') }}">
+            <i class="ti ti-plus me-2"></i>Add transaction
+        </a>
     </div>
-    <div class="card-body">
-        <form method="GET" action="{{ url_for('sign_tools.start_show_all_transactions') }}">
-            <div class="row g-3">
-                <div class="col-md-6">
-                    <label for="text" class="form-label">Description Text</label>
-                    <input type="text" class="form-control" id="text" name="text" value="{{ filters.text }}">
-                </div>
-                <div class="col-md-6">
-                    <label for="status" class="form-label">Status</label>
-                    <select id="status" name="status" class="form-select">
-                        <option value="-1" {% if filters.status == -1 %}selected{% endif %}>All</option>
-                        <option value="0" {% if filters.status == 0 %}selected{% endif %}>New</option>
-                        <option value="1" {% if filters.status == 1 %}selected{% endif %}>Pending</option>
-                        <option value="2" {% if filters.status == 2 %}selected{% endif %}>Sent</option>
-                        <option value="3" {% if filters.status == 3 %}selected{% endif %}>Cancelled</option>
-                    </select>
-                </div>
-                <div class="col-md-6">
-                    <label for="source_account" class="form-label">Source Account</label>
-                    <input type="text" class="form-control" id="source_account" name="source_account" value="{{ filters.source_account }}">
-                </div>
-                <div class="col-md-6">
-                    <label for="signer_address" class="form-label">Signer Address</label>
-                    <input type="text" class="form-control" id="signer_address" name="signer_address" value="{{ filters.signer_address }}">
-                </div>
-                <div class="col-md-12">
-                    <div class="form-check">
-                        <input class="form-check-input" type="checkbox" id="my_transactions" name="my_transactions" {% if filters.my_transactions %}checked{% endif %}>                        
-                        <label class="form-check-label" for="my_transactions">
-                            My Transactions
-                        </label>
-                    </div>
-                </div>
+
+    {% if session.get('userdata') %}
+    <form class="tx-filters" method="get" action="{{ list_url }}">
+        <div class="tx-fields">
+            <div>
+                <label for="text" class="form-label">Description</label>
+                <input type="search" class="form-control" id="text" name="text" value="{{ filters.text }}" placeholder="Search transactions">
             </div>
-            <div class="mt-3">
-                <button type="submit" class="btn btn-primary">Apply</button>
-                <a href="{{ url_for('sign_tools.start_show_all_transactions') }}" class="btn btn-secondary">Reset</a>
+            <div>
+                <label for="status" class="form-label">Status</label>
+                <select id="status" name="status" class="form-select">
+                    <option value="-1">All statuses</option>
+                    {% for value, (name, color, icon) in states.items() %}
+                    <option value="{{ value }}"{% if filters.status == value %} selected{% endif %}>{{ name }}</option>
+                    {% endfor %}
+                </select>
             </div>
-        </form>
+            <label class="form-check mb-2">
+                <input class="form-check-input" type="checkbox" name="my_transactions"{% if filters.my_transactions %} checked{% endif %}>
+                <span class="form-check-label">My transactions</span>
+            </label>
+            <div class="d-flex gap-2">
+                <button class="btn btn-primary flex-fill" type="submit">Apply</button>
+                <a class="btn flex-fill" href="{{ list_url }}">Reset</a>
+            </div>
+        </div>
+        <details class="mt-3"{% if filters.source_account or filters.signer_address %} open{% endif %}>
+            <summary>Source and signer addresses</summary>
+            <div class="row g-2 mt-1">
+                {% for field, label in [('source_account', 'Source account'), ('signer_address', 'Signed by')] %}
+                <div class="col-md-6">
+                    <label for="{{ field }}" class="form-label">{{ label }}</label>
+                    <input type="text" class="form-control" id="{{ field }}" name="{{ field }}" value="{{ filters[field] }}" placeholder="G…">
+                </div>
+                {% endfor %}
+            </div>
+        </details>
+    </form>
+    {% endif %}
+
+    {% if transactions %}
+    <div class="tx-columns subheader" aria-hidden="true">
+        <span>Transaction</span><span>Account · signature weight</span><span>Status</span>
     </div>
-</div>
-{% endif %}
-
-<div class="table-responsive">
-    <table class="table table-striped">
-        <thead>
-        <tr>
-            <th>№</th>
-            <th>Date</th>
-            <th>Link</th>
-            <th>Description</th>
-            <th>Source</th>
-            <th>Signatures</th>
-            <th>Status</th>
-        </tr>
-        </thead>
-        <tbody>
-        {% for transaction in transactions %}
-        <tr>
-            <td>{{ loop.index }}</td>
-            <td>{{ transaction.add_dt.strftime('%Y-%m-%d') }}</td>
-            <td><a href="/sign_tools/{{ transaction.hash }}" class="text-primary">View</a></td>
-            <td class="description">{{ transaction.description[:30] }}</td>
-            <td>
-                {% if transaction.source_account and transaction.source_account|length > 8 %}
-                    <a href="https://viewer.eurmtl.me/account/{{ transaction.source_account }}" target="_blank" title="{{ transaction.source_account }}">
-                        {{ transaction.source_account[:4] }}..{{ transaction.source_account[-4:] }}
-                    </a>
+    {% endif %}
+    {% for tx in transactions %}
+    <article class="tx-item">
+        <div class="tx-info">
+            <a class="tx-title" href="{{ url_for('sign_tools.show_transaction', tr_hash=tx.hash) }}">{{ tx.description or tx.hash }}</a>
+            <div class="tx-meta text-secondary">
+                <time datetime="{{ tx.add_dt.isoformat() }}">{{ tx.add_dt.strftime('%Y-%m-%d %H:%M') }}</time>
+                <span title="{{ tx.hash }}">{{ tx.hash[:8] }}…</span>
+                <span>{{ tx.signature_count }} signature{{ '' if tx.signature_count == 1 else 's' }}</span>
+            </div>
+        </div>
+        <div class="tx-weights">
+            {% for address, weight, threshold in tx.weights %}
+            <div class="tx-account">
+                {{ account(address) }}
+                {% if threshold %}
+                <progress max="{{ threshold }}" value="{{ [weight, threshold]|min }}" class="{{ 'reached' if weight >= threshold }}" aria-label="Signature weight for {{ address }}"></progress>
+                <span class="{{ 'text-success' if weight >= threshold }}">{{ weight }} / {{ threshold }}</span>
+                {% else %}
+                <span class="text-secondary">No weight required</span>
                 {% endif %}
-            </td>
-            <td>{{ transaction.signature_count }}</td>
-            <td>
-                {% if transaction.state == 0 %}
-                <span class="badge bg-success"><i class="ti ti-fiber-new"></i> New</span> <!-- Зеленый для новых -->
-                {% elif transaction.state == 1 %}
-                <span class="badge bg-warning"><i class="ti ti-send"></i> Pending</span> <!-- Желтый для ожидающих отправки -->
-                {% elif transaction.state == 2 %}
-                <span class="badge bg-info"><i class="ti ti-check"></i> Sent</span> <!-- Голубой для отправленных -->
-                {% elif transaction.state == 3 %}
-                <span class="badge bg-danger"><i class="ti ti-x"></i> Cancelled</span> <!-- Красный для отменённых -->
-                {% endif %}
-            </td>
-        </tr>
-        {% endfor %}
-        </tbody>
-    </table>
-</div>
-
-<div class="mt-3">
-    {% if next_page %}
-    <a href="?next={{next_page}}" class="btn btn-info">
-        <i class="ti ti-cloud-download me-2"></i>Show next 100
-    </a>
+            </div>
+            {% else %}
+            {% if tx.source_account %}{{ account(tx.source_account) }}{% endif %}
+            {% endfor %}
+        </div>
+        {% set name, color, icon = states.get(tx.state, ('Unknown', 'secondary', 'help')) %}
+        <span class="badge tx-state bg-{{ color }}-lt"><i class="ti ti-{{ icon }} me-1"></i>{{ name }}</span>
+    </article>
+    {% else %}
+    <div class="empty">
+        <p class="empty-title">No transactions found</p>
+        {% if session.get('userdata') %}<a href="{{ list_url }}">Clear filters</a>{% endif %}
+    </div>
+    {% endfor %}
+    {% if previous_url or next_url %}
+    <nav class="tx-toolbar mt-3" aria-label="Transaction pages">
+        {% if previous_url %}<a class="btn" href="{{ previous_url }}" rel="prev">← Previous</a>{% endif %}
+        {% if next_url %}<a class="btn ms-auto" href="{{ next_url }}" rel="next">Next →</a>{% endif %}
+    </nav>
     {% endif %}
 </div>
 {% endblock %}

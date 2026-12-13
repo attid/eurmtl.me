@@ -21,6 +21,12 @@ from quart import (
     current_app,
 )
 
+from services.transaction_analysis import (
+    AnalysisLoginRequired,
+    TransactionNotFound,
+    analyze,
+    attach_draft,
+)
 from services.transaction_service import TransactionService
 from services.xdr_parser import decode_xdr_to_text
 from services.stellar_client import add_transaction
@@ -259,6 +265,8 @@ async def start_add_transaction():
                 result = ADD_TRANSACTION_SAVE_ERROR_MESSAGE
 
             if success:
+                async with current_app.db_pool() as db_session:
+                    await attach_draft(TransactionService(db_session).repo, result)
                 tx_url = url_for("sign_tools.show_transaction", tr_hash=result)
                 if _wants_json():
                     return jsonify({"url": tx_url})
@@ -400,9 +408,9 @@ async def start_show_all_transactions():
     )
     signer_address = request.args.get("signer_address", default="", type=str)
 
-    next_page = request.args.get("next", default=0, type=int)
+    page = request.args.get("next", default=0, type=int)
     limit = 100
-    offset = next_page * limit
+    offset = page * limit
 
     filters = {
         "text": search_text,
@@ -416,21 +424,62 @@ async def start_show_all_transactions():
 
     async with current_app.db_pool() as db_session:
         service = TransactionService(db_session)
-        transactions = await service.search_transactions(filters, limit, offset)
+        transactions = await service.search_transactions(filters, limit + 1, offset)
 
-    next_page = next_page + 1 if len(transactions) == limit else None
+    def page_url(number: int) -> str:
+        return url_for(
+            "sign_tools.start_show_all_transactions",
+            next=number,
+            text=search_text or None,
+            status=status if status != -1 else None,
+            source_account=source_account or None,
+            signer_address=signer_address or None,
+            my_transactions="on" if my_transactions else None,
+        )
 
-    # Update filters dict for template (remove owner_id, keep my_transactions)
     filters["my_transactions"] = my_transactions
-    if "owner_id" in filters:
-        del filters["owner_id"]
-
+    del filters["owner_id"]
     return await render_template(
         "tabler_sign_all.html",
-        transactions=transactions,
-        next_page=next_page,
+        transactions=transactions[:limit],
+        next_url=page_url(page + 1) if len(transactions) > limit else None,
+        previous_url=page_url(page - 1) if page > 0 else None,
+        offset=offset,
         filters=filters,
     )
+
+
+@blueprint.route("/sign_tools/analysis", methods=("POST",))
+@blueprint.route("/sign_tools/<tr_hash>/analysis", methods=("GET", "POST"))
+async def transaction_analysis(tr_hash=None):
+    xdr = ""
+    if tr_hash is None:
+        data = await request.get_json(silent=True)
+        if not isinstance(data, dict) or not isinstance(data.get("xdr"), str):
+            return jsonify(error="xdr: expected base64 string"), 400
+        xdr = data["xdr"].strip()
+    elif len(tr_hash) not in (32, 64):
+        return jsonify(error="Transaction not found"), 404
+    async with current_app.db_pool() as db_session:
+        try:
+            snapshot = await analyze(
+                TransactionService(db_session),
+                identifier=tr_hash,
+                xdr=xdr,
+                logged_in=int(session.get("userdata", {}).get("id", 0)) > 0,
+                refresh=request.method == "POST",
+            )
+        except AnalysisLoginRequired as exc:
+            return jsonify(
+                error="Log in to refresh analysis", snapshot=exc.snapshot
+            ), 401
+        except TransactionNotFound:
+            return jsonify(error="Transaction not found"), 404
+        except ValueError:
+            return jsonify(error="Invalid Stellar XDR"), 400
+        except ConnectionError:
+            return jsonify(error="Account data unavailable"), 502
+    return jsonify(snapshot)
 
 
 @blueprint.route("/decode/<tr_hash>", methods=("GET", "POST"))

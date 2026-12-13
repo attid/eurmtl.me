@@ -1,12 +1,25 @@
+import json
 from typing import List, Optional, Any
 from sqlalchemy import select, desc, exists, func
 from sqlalchemy.ext.asyncio import AsyncSession
-from db.sql_models import Transactions, Signers, Signatures
+from db.sql_models import Transactions, Signers, Signatures, TransactionAnalysis
 
 
 class TransactionRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
+
+    async def analysis(self, tx_hash: str) -> dict | None:
+        row = await self.session.get(TransactionAnalysis, tx_hash)
+        return json.loads(row.snapshot) if row else None
+
+    async def save_analysis(self, tx_hash: str, snapshot: dict) -> None:
+        await self.session.merge(
+            TransactionAnalysis(
+                hash=tx_hash, snapshot=json.dumps(snapshot, ensure_ascii=False)
+            )
+        )
+        await self.session.commit()
 
     async def get_by_hash(self, tx_hash: str) -> Optional[Transactions]:
         result = await self.session.execute(
@@ -128,8 +141,8 @@ class TransactionRepository:
             Transactions.add_dt.label("add_dt"),
             Transactions.state.label("state"),
             Transactions.source_account.label("source_account"),
-            func.count(Signatures.signature_xdr).label("signature_count"),
-        ).outerjoin(Signatures, Transactions.hash == Signatures.transaction_hash)
+            Transactions.json.label("sources"),
+        )
 
         if search_text:
             query = query.filter(Transactions.description.ilike(f"%{search_text}%"))
@@ -140,14 +153,29 @@ class TransactionRepository:
         if owner_id is not None:
             query = query.filter(Transactions.owner_id == owner_id)
         if signer_address:
-            query = query.join(Signers, Signatures.signer_id == Signers.id).filter(
-                Signers.public_key == signer_address
+            signed = (
+                select(Signatures.transaction_hash)
+                .join(Signers, Signatures.signer_id == Signers.id)
+                .filter(Signers.public_key == signer_address)
             )
+            query = query.filter(Transactions.hash.in_(signed))
 
-        query = query.group_by(Transactions).order_by(Transactions.add_dt.desc())
-
+        query = query.order_by(Transactions.add_dt.desc(), Transactions.hash.desc())
         result = await self.session.execute(query.offset(offset).limit(limit))
         return result.all()
+
+    async def visible_signers_for_page(self, hashes: list[str]) -> dict[str, set[str]]:
+        if not hashes:
+            return {}
+        query = (
+            select(Signatures.transaction_hash, Signers.public_key)
+            .join(Signers, Signatures.signer_id == Signers.id)
+            .filter(Signatures.transaction_hash.in_(hashes), Signatures.hidden != 1)
+        )
+        signed: dict[str, set[str]] = {}
+        for tx_hash, public_key in await self.session.execute(query):
+            signed.setdefault(tx_hash, set()).add(public_key)
+        return signed
 
     async def get_signature_by_signer_public_key(
         self, public_key: str, tx_hash: str
