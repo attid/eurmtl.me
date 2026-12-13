@@ -15,6 +15,7 @@ from routers.laboratory import _path_receive_label, validate_build_xdr_payload
 
 YANDEX_METRICA_JS = "https://mc.yandex.ru/metrika/tag.js"
 YANDEX_METRICA_PIXEL = "https://mc.yandex.ru/watch/95900394"
+YANDEX_METRICA_PIXEL_TAG = '<img src="https://mc.yandex.ru/watch/95900394" referrerpolicy="no-referrer-when-downgrade"'
 
 ACCOUNT = "GACKTN5DAZGWXRWB2WLM6OPBDHAMT6SJNGLJZPQMEZBUR4JUGBX2UK7V"
 OTHER_ACCOUNT = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF"
@@ -30,13 +31,14 @@ async def test_lab_root(client):
 
 @pytest.mark.asyncio
 async def test_lab_root_disables_third_party_analytics(client):
-    """Test /lab does not run analytics JS next to local signing keys."""
+    """Test /lab: no analytics JS next to signing keys; the pixel reports the page URL."""
     response = await client.get("/lab")
 
     assert response.status_code == 200
     body = await response.get_data(as_text=True)
     assert YANDEX_METRICA_JS not in body
     assert YANDEX_METRICA_PIXEL in body
+    assert YANDEX_METRICA_PIXEL_TAG in body
 
 
 @pytest.mark.asyncio

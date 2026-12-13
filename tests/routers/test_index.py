@@ -6,6 +6,7 @@ import pytest
 
 YANDEX_METRICA_JS = "https://mc.yandex.ru/metrika/tag.js"
 YANDEX_METRICA_PIXEL = "https://mc.yandex.ru/watch/95900394"
+YANDEX_METRICA_PIXEL_TAG = '<img src="https://mc.yandex.ru/watch/95900394" referrerpolicy="no-referrer-when-downgrade"'
 
 
 @pytest.mark.asyncio
@@ -151,24 +152,26 @@ async def test_sealedbox_page_exposes_browser_only_crypto_tool(client):
 
 @pytest.mark.asyncio
 async def test_sealedbox_page_disables_third_party_analytics(client):
-    """Test /sealedbox does not run analytics JS next to secret seeds."""
+    """Test /sealedbox: no analytics JS next to secret seeds; the pixel reports the page URL."""
     response = await client.get("/sealedbox")
 
     assert response.status_code == 200
     body = await response.get_data(as_text=True)
     assert YANDEX_METRICA_JS not in body
     assert YANDEX_METRICA_PIXEL in body
+    assert YANDEX_METRICA_PIXEL_TAG in body
 
 
 @pytest.mark.asyncio
 async def test_address_generator_disables_third_party_analytics(client):
-    """Test /addr does not run analytics JS next to generated secret keys."""
+    """Test /addr: no analytics JS next to generated keys; the pixel reports the page URL."""
     response = await client.get("/addr")
 
     assert response.status_code == 200
     body = await response.get_data(as_text=True)
     assert YANDEX_METRICA_JS not in body
     assert YANDEX_METRICA_PIXEL in body
+    assert YANDEX_METRICA_PIXEL_TAG in body
 
 
 @pytest.mark.asyncio
