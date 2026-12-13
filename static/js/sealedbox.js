@@ -136,13 +136,6 @@
     return `${file.name}.ssb`;
   }
 
-  async function readFileInput(input) {
-    if (!input.files || input.files.length === 0) {
-      return null;
-    }
-    return new Uint8Array(await input.files[0].arrayBuffer());
-  }
-
   function notify(message, type) {
     if (typeof showToast === "function") {
       showToast(message, type || "info");
@@ -161,16 +154,6 @@
     return `${(size / 1024 / 1024).toFixed(2)} MB`;
   }
 
-  function setActiveInputMode(textButton, fileButton, textPanel, filePanel, mode) {
-    const textMode = mode === "text";
-    textButton.classList.toggle("btn-primary", textMode);
-    textButton.classList.toggle("btn-outline-primary", !textMode);
-    fileButton.classList.toggle("btn-primary", !textMode);
-    fileButton.classList.toggle("btn-outline-primary", textMode);
-    textPanel.classList.toggle("d-none", !textMode);
-    filePanel.classList.toggle("d-none", textMode);
-  }
-
   function setButtonBusy(button, isBusy) {
     button.disabled = isBusy;
     const spinner = button.querySelector(".spinner-border");
@@ -179,273 +162,273 @@
     }
   }
 
-  function setKeyValidation(input, hint, validator, emptyText) {
-    const value = trimKey(input.value);
-    input.classList.remove("is-valid", "is-invalid");
-    hint.classList.remove("text-success", "text-danger");
-    if (!value) {
-      hint.textContent = emptyText;
-      return false;
-    }
-    if (validator(value)) {
-      input.classList.add("is-valid");
-      hint.classList.add("text-success");
-      hint.textContent = "Key looks valid.";
-      return true;
-    }
-    input.classList.add("is-invalid");
-    hint.classList.add("text-danger");
-    hint.textContent = value.length < 56 ? "Expected 56 Stellar StrKey characters." : "Stellar key checksum is invalid.";
-    return false;
-  }
-
-  function setFileChip(state, prefix, file) {
-    const chip = state[`${prefix}FileChip`];
-    const input = state[`${prefix}File`];
-    if (!file) {
-      input.value = "";
-      chip.classList.remove("is-visible");
-      state[`${prefix}FileName`].textContent = "";
-      state[`${prefix}FileSize`].textContent = "";
-      return;
-    }
-    state[`${prefix}FileName`].textContent = file.name;
-    state[`${prefix}FileSize`].textContent = formatBytes(file.size);
-    chip.classList.add("is-visible");
-  }
-
-  function attachDropzone(rootDocument, state, prefix) {
-    const dropzone = state[`${prefix}FileDropzone`];
-    const input = state[`${prefix}File`];
-    const clear = state[`${prefix}FileClear`];
-    const setFile = (file) => {
-      if (!file) {
-        return;
-      }
-      if (typeof DataTransfer !== "undefined") {
-        const transfer = new DataTransfer();
-        transfer.items.add(file);
-        input.files = transfer.files;
-      }
-      setFileChip(state, prefix, file);
-    };
-
-    input.addEventListener("change", () => setFileChip(state, prefix, input.files?.[0] || null));
-    clear.addEventListener("click", () => setFileChip(state, prefix, null));
-    dropzone.addEventListener("dragover", (event) => {
-      event.preventDefault();
-      dropzone.classList.add("is-over");
-    });
-    dropzone.addEventListener("dragleave", () => dropzone.classList.remove("is-over"));
-    dropzone.addEventListener("drop", (event) => {
-      event.preventDefault();
-      dropzone.classList.remove("is-over");
-      setFile(event.dataTransfer?.files?.[0]);
-    });
-    rootDocument.addEventListener("sealedbox:clear", () => setFileChip(state, prefix, null));
-  }
-
-  function setResult(state, text, bytes, filename) {
-    state.resultBytes = bytes ? toUint8Array(bytes) : null;
-    state.resultFilename = filename || "sealedbox.bin";
-    state.result.value = text;
-    state.resultPanel.classList.remove("d-none");
-    state.downloadButton.disabled = !state.resultBytes;
-  }
-
   function wireUi(rootDocument, sodium, StellarSdk) {
-    const state = {
-      publicKey: rootDocument.getElementById("sealedbox-public-key"),
-      publicKeyHint: rootDocument.getElementById("sealedbox-public-key-hint"),
-      secretKey: rootDocument.getElementById("sealedbox-secret-key"),
-      secretKeyHint: rootDocument.getElementById("sealedbox-secret-key-hint"),
-      plainText: rootDocument.getElementById("sealedbox-plain-text"),
-      plainTextButton: rootDocument.getElementById("sealedbox-plain-text-mode"),
-      plainFileButton: rootDocument.getElementById("sealedbox-plain-file-mode"),
-      plainTextPanel: rootDocument.getElementById("sealedbox-plain-text-panel"),
-      plainFilePanel: rootDocument.getElementById("sealedbox-plain-file-panel"),
-      plainFile: rootDocument.getElementById("sealedbox-plain-file"),
-      plainFileDropzone: rootDocument.getElementById("sealedbox-plain-file-dropzone"),
-      plainFileChip: rootDocument.getElementById("sealedbox-plain-file-chip"),
-      plainFileName: rootDocument.getElementById("sealedbox-plain-file-name"),
-      plainFileSize: rootDocument.getElementById("sealedbox-plain-file-size"),
-      plainFileClear: rootDocument.getElementById("sealedbox-plain-file-clear"),
-      cipherText: rootDocument.getElementById("sealedbox-cipher-text"),
-      cipherTextButton: rootDocument.getElementById("sealedbox-cipher-text-mode"),
-      cipherFileButton: rootDocument.getElementById("sealedbox-cipher-file-mode"),
-      cipherTextPanel: rootDocument.getElementById("sealedbox-cipher-text-panel"),
-      cipherFilePanel: rootDocument.getElementById("sealedbox-cipher-file-panel"),
-      cipherFile: rootDocument.getElementById("sealedbox-cipher-file"),
-      cipherFileDropzone: rootDocument.getElementById("sealedbox-cipher-file-dropzone"),
-      cipherFileChip: rootDocument.getElementById("sealedbox-cipher-file-chip"),
-      cipherFileName: rootDocument.getElementById("sealedbox-cipher-file-name"),
-      cipherFileSize: rootDocument.getElementById("sealedbox-cipher-file-size"),
-      cipherFileClear: rootDocument.getElementById("sealedbox-cipher-file-clear"),
-      resultPanel: rootDocument.getElementById("sealedbox-result-panel"),
-      result: rootDocument.getElementById("sealedbox-result"),
-      resultStatus: rootDocument.getElementById("sealedbox-result-status"),
-      downloadButton: rootDocument.getElementById("sealedbox-download-result"),
-      resultBytes: null,
-      resultFilename: "sealedbox.bin",
-    };
+    const element = (id) => rootDocument.getElementById("sealedbox-" + id);
+    const app = element("app");
+    const panel = element("result-panel");
+    const result = element("result");
+    const copy = element("copy-result");
+    const download = element("download-result");
+    const base64 = element("show-base64");
+    let output = null;
+    // Ignore pending file or clipboard reads after a mode change, edit or reset.
+    let revision = 0;
 
-    state.plainTextButton.addEventListener("click", () =>
-      setActiveInputMode(state.plainTextButton, state.plainFileButton, state.plainTextPanel, state.plainFilePanel, "text"),
-    );
-    state.plainFileButton.addEventListener("click", () =>
-      setActiveInputMode(state.plainTextButton, state.plainFileButton, state.plainTextPanel, state.plainFilePanel, "file"),
-    );
-    state.cipherTextButton.addEventListener("click", () =>
-      setActiveInputMode(
-        state.cipherTextButton,
-        state.cipherFileButton,
-        state.cipherTextPanel,
-        state.cipherFilePanel,
-        "text",
-      ),
-    );
-    state.cipherFileButton.addEventListener("click", () =>
-      setActiveInputMode(
-        state.cipherTextButton,
-        state.cipherFileButton,
-        state.cipherTextPanel,
-        state.cipherFilePanel,
-        "file",
-      ),
-    );
-    attachDropzone(rootDocument, state, "plain");
-    attachDropzone(rootDocument, state, "cipher");
+    function resetResult() {
+      revision++;
+      output = null;
+      panel.hidden = true;
+      result.value = "";
+      element("result-name").textContent = "";
+      element("result-status").textContent = "";
+      element("recipient").textContent = "";
+    }
 
-    state.publicKey.addEventListener("input", () =>
-      setKeyValidation(
-        state.publicKey,
-        state.publicKeyHint,
-        StellarSdk.StrKey.isValidEd25519PublicKey,
-        "Starts with G, 56 characters.",
-      ),
-    );
-    state.secretKey.addEventListener("input", () =>
-      setKeyValidation(
-        state.secretKey,
-        state.secretKeyHint,
-        StellarSdk.StrKey.isValidEd25519SecretSeed,
-        "Starts with S. It never leaves this tab.",
-      ),
-    );
+    function displayResult(encrypt, file, bytes, recipient) {
+      const text = encrypt ? (file ? null : bytesToBase64(sodium, bytes)) : decodeDisplayText(bytes);
+      const filename = encrypt ? encryptedFilename(file) : decryptedFilename(file);
+      output = { bytes, filename };
+      const fileResult = !!file || text === null;
+      element("result-status").textContent = "✓ " + (fileResult ? "File" : "Message") +
+        (encrypt ? " encrypted" : " decrypted");
+      element("result-size").textContent = formatBytes(bytes.length);
+      element("result-name").textContent = fileResult ? filename : "";
+      element("recipient").textContent = encrypt ? "Recipient · " + recipient : "";
+      result.hidden = copy.hidden = text === null;
+      result.value = text ?? "";
+      copy.textContent = encrypt ? "Copy Base64" : "Copy message";
+      copy.classList.toggle("btn-primary", !fileResult);
+      download.classList.toggle("btn-primary", fileResult);
+      download.textContent = encrypt ? "Download .ssb" : (fileResult ? "Download file" : "Download");
+      base64.hidden = !encrypt || !file;
+      panel.hidden = false;
+      panel.scrollIntoView({ block: "nearest" });
+    }
 
-    rootDocument.getElementById("sealedbox-secret-toggle").addEventListener("click", (event) => {
-      const showSecret = state.secretKey.type === "password";
-      state.secretKey.type = showSecret ? "text" : "password";
-      event.currentTarget.innerHTML = showSecret ? '<i class="ti ti-eye-off"></i>' : '<i class="ti ti-eye"></i>';
+    base64.addEventListener("click", () => {
+      result.value = bytesToBase64(sodium, output.bytes);
+      result.hidden = copy.hidden = false;
+      base64.hidden = true;
     });
-
-    rootDocument.getElementById("sealedbox-generate-key").addEventListener("click", () => {
-      const keypair = generateStellarKeypair(StellarSdk);
-      state.publicKey.value = keypair.publicKey;
-      state.secretKey.value = keypair.secretKey;
-      state.publicKey.dispatchEvent(new Event("input"));
-      state.secretKey.dispatchEvent(new Event("input"));
-      notify("Keypair generated", "success");
-    });
-
-    rootDocument.getElementById("sealedbox-public-from-secret").addEventListener("click", () => {
-      try {
-        state.publicKey.value = publicKeyFromSecret(StellarSdk, state.secretKey.value);
-        notify("Public key derived", "success");
-      } catch (error) {
-        notify(error.message, "danger");
-      }
-    });
-
-    rootDocument.getElementById("sealedbox-encrypt-button").addEventListener("click", async () => {
-      const button = rootDocument.getElementById("sealedbox-encrypt-button");
-      try {
-        setButtonBusy(button, true);
-        const fileMode = !state.plainFilePanel.classList.contains("d-none");
-        const fileBytes = fileMode ? await readFileInput(state.plainFile) : null;
-        const plaintext = fileBytes || textToBytes(state.plainText.value);
-        const recipientKey = state.publicKey.value || state.secretKey.value;
-        const ciphertext = encryptToStellarKey(sodium, StellarSdk, recipientKey, plaintext);
-        const base64 = bytesToBase64(sodium, ciphertext);
-        state.cipherText.value = base64;
-        setResult(state, base64, ciphertext, encryptedFilename(state.plainFile.files?.[0]));
-        state.resultStatus.textContent = `Encrypted ${plaintext.length} bytes. Download saves raw sealed box bytes.`;
-        notify("Encrypted", "success");
-      } catch (error) {
-        notify(error.message, "danger");
-      } finally {
-        setButtonBusy(button, false);
-      }
-    });
-
-    rootDocument.getElementById("sealedbox-decrypt-button").addEventListener("click", async () => {
-      const button = rootDocument.getElementById("sealedbox-decrypt-button");
-      try {
-        setButtonBusy(button, true);
-        const fileMode = !state.cipherFilePanel.classList.contains("d-none");
-        const fileBytes = fileMode ? await readFileInput(state.cipherFile) : null;
-        const ciphertext = fileBytes || base64ToBytes(sodium, state.cipherText.value);
-        const plaintext = decryptWithStellarSecret(sodium, StellarSdk, state.secretKey.value, ciphertext);
-        const text = decodeDisplayText(plaintext);
-        const filename = decryptedFilename(state.cipherFile.files?.[0]);
-        if (text === null) {
-          setResult(
-            state,
-            `Decrypted ${plaintext.length} binary bytes. Use Download to save the file.`,
-            plaintext,
-            filename,
-          );
-        } else {
-          setResult(state, text, plaintext, filename);
-        }
-        state.resultStatus.textContent =
-          text === null
-            ? `Binary result ready: ${plaintext.length} bytes.`
-            : `Text result ready: ${plaintext.length} bytes.`;
-        notify("Decrypted", "success");
-      } catch (error) {
-        notify(error.message, "danger");
-      } finally {
-        setButtonBusy(button, false);
-      }
-    });
-
-    rootDocument.getElementById("sealedbox-clear-button").addEventListener("click", () => {
-      state.publicKey.value = "";
-      state.secretKey.value = "";
-      state.plainText.value = "";
-      state.cipherText.value = "";
-      state.result.value = "";
-      state.resultBytes = null;
-      state.resultFilename = "sealedbox.bin";
-      state.resultPanel.classList.add("d-none");
-      state.downloadButton.disabled = true;
-      state.resultStatus.textContent = "";
-      rootDocument.dispatchEvent(new Event("sealedbox:clear"));
-      state.publicKey.dispatchEvent(new Event("input"));
-      state.secretKey.dispatchEvent(new Event("input"));
-      notify("Cleared", "success");
-    });
-
-    rootDocument.getElementById("sealedbox-copy-result").addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(state.result.value);
-        notify("Copied", "success");
-      } catch (error) {
-        notify(error.message, "danger");
-      }
-    });
-
-    state.downloadButton.addEventListener("click", () => {
-      if (!state.resultBytes) {
-        return;
-      }
-      const url = URL.createObjectURL(new Blob([state.resultBytes]));
+    download.addEventListener("click", () => {
+      const url = URL.createObjectURL(new Blob([output.bytes]));
       const link = rootDocument.createElement("a");
       link.href = url;
-      link.download = state.resultFilename;
+      link.download = output.filename;
       link.click();
       URL.revokeObjectURL(url);
+    });
+
+    function setValue(input, value) {
+      input.value = value;
+      input.dispatchEvent(new Event("input"));
+    }
+
+    function mask(button, hidden) {
+      element(button.dataset.reveal).type = hidden ? "password" : "text";
+      button.setAttribute("aria-label", hidden ? "Show secret seed" : "Hide secret seed");
+      button.querySelector("i").className = hidden ? "ti ti-eye" : "ti ti-eye-off";
+    }
+
+    function wireMode(encrypt) {
+      const mode = encrypt ? "encrypt" : "decrypt";
+      const keyType = encrypt ? "public" : "secret";
+      const prefix = encrypt ? "plain" : "cipher";
+      const field = (name) => element(prefix + "-" + name);
+      const key = element(keyType + "-key");
+      const hint = element(keyType + "-key-hint");
+      const text = field("text");
+      const error = field("error");
+      const button = element(mode + "-button");
+      const picker = field("file");
+      const drop = field("file-dropzone");
+      let fileMode = false;
+      let selectedFile = null;
+
+      function changed() {
+        resetResult();
+        error.textContent = "";
+      }
+
+      function validateKey() {
+        const value = trimKey(key.value);
+        const valid = encrypt ? StellarSdk.StrKey.isValidEd25519PublicKey(value) :
+          StellarSdk.StrKey.isValidEd25519SecretSeed(value);
+        const invalid = !!value && !valid;
+        key.classList.toggle("is-valid", valid);
+        key.classList.toggle("is-invalid", invalid);
+        hint.classList.toggle("text-success", valid);
+        hint.classList.toggle("text-danger", invalid);
+        element(keyType + "-length").textContent = value.length + " / 56";
+        const start = encrypt ? "G" : "S";
+        if (!value) hint.textContent = "Starts with " + start + ", 56 characters.";
+        else if (!value.startsWith(start)) hint.textContent = "Expected a key starting with " + start + ".";
+        else if (value.length < 56) hint.textContent = "Incomplete key · " + (56 - value.length) + " characters missing";
+        else if (!valid) hint.textContent = "Invalid Stellar " + (encrypt ? "public key" : "secret seed");
+        else hint.textContent = encrypt ? "Valid Stellar public key" : "Valid Stellar secret seed";
+        if (!encrypt) {
+          element("derived").hidden = !valid;
+          element("derived-key").textContent = valid ? publicKeyFromSecret(StellarSdk, value) : "";
+        }
+        return valid;
+      }
+
+      function selectFile(file) {
+        changed();
+        selectedFile = file;
+        if (!file) picker.value = "";
+        drop.hidden = picker.hidden = !!file;
+        field("file-chip").hidden = !file;
+        field("file-name").textContent = file?.name || "";
+        field("file-size").textContent = file ? formatBytes(file.size) : "";
+      }
+
+      function switchInput(useFile) {
+        changed();
+        fileMode = useFile;
+        field("text-mode").setAttribute("aria-pressed", String(!useFile));
+        field("file-mode").setAttribute("aria-pressed", String(useFile));
+        field("file-panel").hidden = !useFile;
+        field("text-panel").hidden = useFile;
+        field("label").htmlFor = useFile ? picker.id : text.id;
+        field("label").textContent = useFile ? (encrypt ? "File" : "Encrypted file") :
+          (encrypt ? "Message" : "Encrypted message · Base64");
+        field("action").textContent = (encrypt ? "Encrypt " : "Decrypt ") + (useFile ? "file" : "message");
+      }
+
+      function updateCount() {
+        const value = text.value;
+        let count = 0;
+        for (const character of value) count++;
+        field("count").textContent = count + (count === 1 ? " character · " : " characters · ") +
+          formatBytes(textToBytes(value).length);
+      }
+
+      key.addEventListener("input", () => { changed(); validateKey(); });
+      text.addEventListener("input", () => { changed(); updateCount(); });
+      field("text-mode").addEventListener("click", () => switchInput(false));
+      field("file-mode").addEventListener("click", () => switchInput(true));
+      picker.addEventListener("change", () => selectFile(picker.files[0]));
+      field("file-clear").addEventListener("click", () => selectFile(null));
+      drop.addEventListener("dragover", (event) => {
+        event.preventDefault();
+        drop.classList.add("is-over");
+      });
+      drop.addEventListener("dragleave", () => drop.classList.remove("is-over"));
+      drop.addEventListener("drop", (event) => {
+        event.preventDefault();
+        drop.classList.remove("is-over");
+        selectFile(event.dataTransfer.files[0]);
+      });
+      element(mode + "-tab").addEventListener("show.bs.tab", changed);
+      button.addEventListener("click", async () => {
+        changed();
+        if (!validateKey()) {
+          key.focus();
+          if (!trimKey(key.value)) hint.textContent = encrypt ? "Enter the recipient public key." : "Enter your secret seed.";
+          return;
+        }
+        const file = fileMode ? selectedFile : null;
+        if (fileMode && !file) {
+          error.textContent = "Choose a file first.";
+          return;
+        }
+        const current = revision;
+        const address = trimKey(key.value);
+        setButtonBusy(button, true);
+        try {
+          const input = file ? new Uint8Array(await file.arrayBuffer()) :
+            (encrypt ? textToBytes(text.value) : base64ToBytes(sodium, text.value));
+          if (revision !== current) return;
+          const bytes = encrypt ? encryptToStellarKey(sodium, StellarSdk, address, input) :
+            decryptWithStellarSecret(sodium, StellarSdk, address, input);
+          displayResult(encrypt, file, bytes, address);
+          if (encrypt && !file) decryptMode.setCiphertext(result.value);
+        } catch (exception) {
+          if (revision === current) {
+            error.textContent = encrypt ? exception.message :
+              "Could not decrypt. Check your secret seed and the encrypted " + (file ? "file." : "Base64 message.");
+          }
+        } finally {
+          setButtonBusy(button, false);
+        }
+      });
+
+      validateKey();
+      updateCount();
+      switchInput(false);
+      button.disabled = false;
+      return {
+        setCiphertext(value) {
+          text.value = value;
+          updateCount();
+        },
+        clear() {
+          setValue(key, "");
+          setValue(text, "");
+          selectFile(null);
+        },
+      };
+    }
+
+    const encryptMode = wireMode(true);
+    const decryptMode = wireMode(false);
+    app.querySelectorAll("[data-clear]").forEach((button) => {
+      button.onclick = () => setValue(element(button.dataset.clear), "");
+    });
+    app.querySelectorAll("[data-paste]").forEach((button) => {
+      button.onclick = async () => {
+        const current = revision;
+        try {
+          const value = await navigator.clipboard.readText();
+          if (current === revision) setValue(element(button.dataset.paste), value);
+        } catch {
+          notify("Paste directly into the key field.", "warning");
+        }
+      };
+    });
+    app.querySelectorAll("[data-copy]").forEach((button) => {
+      button.onclick = async () => {
+        const source = element(button.dataset.copy);
+        try {
+          await navigator.clipboard.writeText(source.value ?? source.textContent);
+          notify("Copied", "success");
+        } catch {
+          notify("Could not copy. Select and copy the text manually.", "warning");
+        }
+      };
+    });
+    app.querySelectorAll("[data-reveal]").forEach((button) => {
+      button.onclick = () => mask(button, element(button.dataset.reveal).type !== "password");
+    });
+    element("public-from-secret").onclick = () => {
+      setValue(element("public-key"), element("derived-key").textContent);
+      element("encrypt-tab").click();
+    };
+    element("generate-key").onclick = () => {
+      const pair = generateStellarKeypair(StellarSdk);
+      mask(app.querySelector('[data-reveal="test-secret"]'), true);
+      element("test-public").value = pair.publicKey;
+      element("test-secret").value = pair.secretKey;
+      element("test-pair").hidden = false;
+    };
+    element("use-keypair").onclick = () => {
+      mask(element("secret-toggle"), true);
+      setValue(element("public-key"), element("test-public").value);
+      setValue(element("secret-key"), element("test-secret").value);
+      element("tools").open = false;
+      app.scrollIntoView({ block: "start" });
+    };
+    app.querySelectorAll("[data-clear-all]").forEach((button) => {
+      button.onclick = () => {
+        encryptMode.clear();
+        decryptMode.clear();
+        app.querySelectorAll("[data-reveal]").forEach((toggle) => mask(toggle, true));
+        element("test-pair").hidden = true;
+        element("test-secret").value = "";
+        element("test-public").value = "";
+        notify("Cleared", "success");
+      };
     });
   }
 
@@ -456,7 +439,6 @@
     try {
       await self.sodium.ready;
       wireUi(document, self.sodium, self.StellarSdk);
-      notify("SealedBox crypto ready", "success");
     } catch (error) {
       notify(`Crypto initialization failed: ${error.message}`, "danger");
     }
