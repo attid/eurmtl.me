@@ -308,3 +308,159 @@ async def test_live_path_receive_bad_asset_returns_empty_dict(client):
 
     assert response.status_code == 200
     assert await response.get_json() == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["path", "path_receive"])
+async def test_live_lab_trading_routes(client, endpoint):
+    response = await client.get(f"/lab/{endpoint}/XLM/{EURMTL}/10?format=routes")
+    assert response.status_code == 200
+    routes = await response.get_json()
+    assert routes
+    amounts = [float(route["amount"]) for route in routes]
+    assert min(amounts) > 0
+    assert amounts == sorted(amounts, reverse=endpoint == "path")
+    assert all(isinstance(route["path"], list) for route in routes)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["buy", "sell"])
+async def test_live_lab_cancel_offer_preserves_price(client, kind):
+    response = await client.post(
+        "/lab/build_xdr",
+        json={
+            "publicKey": FUND_ACCOUNT,
+            "operations": [
+                {
+                    "type": kind,
+                    "selling": "XLM",
+                    "buying": EURMTL,
+                    "amount": "0",
+                    "price": "0.00000001",
+                    "offer_id": "42",
+                }
+            ],
+        },
+    )
+    assert response.status_code == 200, await response.get_json()
+    operation = TransactionEnvelope.from_xdr(
+        (await response.get_json())["xdr"], Network.PUBLIC_NETWORK_PASSPHRASE
+    ).transaction.operations[0]
+    assert operation.offer_id == 42
+    assert operation.amount == "0"
+    assert (operation.price.n, operation.price.d) == (1, 100000000)
+
+
+@pytest.mark.asyncio
+async def test_live_lab_payment_and_claimants_round_trip(client):
+    operations = [
+        {
+            "type": "trust_payment",
+            "destination": FUND_ACCOUNT,
+            "asset": EURMTL,
+            "amount": "2",
+        },
+        {
+            "type": "create_claimable_balance",
+            "asset": "XLM",
+            "amount": "1",
+            "claimant_1_destination": FUND_ACCOUNT,
+            "claimant_1_predicate_type": "abs_before",
+            "claimant_1_predicate_value": "2030-01-01T00:00:00Z",
+            "claimant_2_destination": "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+            "claimant_2_predicate_type": "rel_after",
+            "claimant_2_predicate_value": "3600",
+        },
+        {"type": "claim_claimable_balance", "balanceId": "0" * 9 + "a" * 63},
+    ]
+    built = await client.post(
+        "/lab/build_xdr", json={"publicKey": FUND_ACCOUNT, "operations": operations}
+    )
+    assert built.status_code == 200, await built.get_json()
+    decoded = await client.post("/lab/xdr_to_json", json=await built.get_json())
+    result = (await decoded.get_json())["operations"]
+    assert [op["name"] for op in result] == [
+        "setTrustLineFlags",
+        "payment",
+        "setTrustLineFlags",
+        "createClaimableBalance",
+        "claimClaimableBalance",
+    ]
+    assert result[0]["attributes"]["setFlags"] == 1
+    assert result[2]["attributes"]["clearFlags"] == 1
+    first, second = result[3]["attributes"]["claimants"]
+    assert first["predicate_value"] == 1893456000
+    assert second["predicate_type"] == "rel_after"
+    assert second["predicate_value"] == 3600
+    assert result[4]["attributes"]["balanceId"] == operations[2]["balanceId"]
+
+
+@pytest.mark.asyncio
+async def test_live_lab_settings_preserve_zero_partial_thresholds_and_sequence(client):
+    operations = [
+        {"type": "set_options", "master": 0, "threshold": 0},
+        {"type": "set_options", "threshold": "0/2/3"},
+        {"type": "set_options", "threshold": "/0/"},
+        {"type": "bump_sequence", "bump_to": "9007199254740993"},
+    ]
+    built = await client.post(
+        "/lab/build_xdr", json={"publicKey": FUND_ACCOUNT, "operations": operations}
+    )
+    assert built.status_code == 200, await built.get_json()
+    decoded = await client.post("/lab/xdr_to_json", json=await built.get_json())
+    attrs = [op["attributes"] for op in (await decoded.get_json())["operations"]]
+    assert attrs[0]["master"] == 0
+    assert [op["threshold"] for op in attrs[:3]] == [0, "0/2/3", "/0/"]
+    assert attrs[3]["bumpTo"] == "9007199254740993"
+
+
+@pytest.mark.asyncio
+async def test_live_lab_pool_assets_in_reserve_order(client):
+    response = await client.get(f"/lab/pool_assets/{XLM_USDM_POOL}")
+    assert response.status_code == 200
+    assert (await response.get_json())["assets"] == ["native", f"USDM:{USDM_ISSUER}"]
+
+
+@pytest.mark.asyncio
+async def test_live_lab_import_sponsorship_targets(client):
+    balance = "00000000" + "a" * 64
+    targets = {
+        "account": {"revoke_account_id": USDM_ISSUER},
+        "trustline": {
+            "revoke_trustline_account": USDM_ISSUER,
+            "revoke_trustline_asset": EURMTL,
+        },
+        "data": {"revoke_data_account": USDM_ISSUER, "revoke_data_name": "test"},
+        "offer": {
+            "revoke_offer_seller": USDM_ISSUER,
+            "revoke_offer_id": "9007199254740993",
+        },
+        "claimable_balance": {"revoke_claimable_balance_id": balance},
+        "liquidity_pool": {"revoke_liquidity_pool_id": XLM_USDM_POOL},
+        "signer": {
+            "revoke_signer_account": USDM_ISSUER,
+            "revoke_signer_key": FUND_ACCOUNT,
+        },
+    }
+    operations = [
+        {"type": "begin_sponsoring_future_reserves", "sponsored_id": USDM_ISSUER},
+        {"type": "end_sponsoring_future_reserves", "sourceAccount": USDM_ISSUER},
+    ]
+    for kind, fields in targets.items():
+        operations.append({"type": "revoke_sponsorship", "revoke_type": kind, **fields})
+    built = await client.post(
+        "/lab/build_xdr", json={"publicKey": FUND_ACCOUNT, "operations": operations}
+    )
+    assert built.status_code == 200, await built.get_json()
+    decoded = await client.post("/lab/xdr_to_json", json=await built.get_json())
+    attrs = [op["attributes"] for op in (await decoded.get_json())["operations"]]
+    assert attrs[0]["sponsoredId"] == USDM_ISSUER
+    assert attrs[1]["sourceAccount"] == USDM_ISSUER
+    assert [row["revokeType"] for row in attrs[2:]] == list(targets)
+    assert attrs[2]["revokeAccountId"] == USDM_ISSUER
+    assert attrs[3]["revokeTrustlineAsset"]["issuer"] == FUND_ACCOUNT
+    assert attrs[4]["revokeDataName"] == "test"
+    assert attrs[5]["revokeOfferId"] == "9007199254740993"
+    assert attrs[6]["revokeClaimableBalanceId"] == balance
+    assert attrs[7]["revokeLiquidityPoolId"] == XLM_USDM_POOL
+    assert attrs[8]["revokeSignerKey"] == FUND_ACCOUNT

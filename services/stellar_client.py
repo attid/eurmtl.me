@@ -1075,7 +1075,7 @@ async def stellar_build_xdr(data):
                 selling=decode_asset(operation["selling"]),
                 buying=decode_asset(operation["buying"]),
                 amount=float2str(operation["amount"]),
-                price=float2str(operation["price"]),
+                price=str(operation["price"]).replace(",", "."),
                 offer_id=int(operation["offer_id"]),
                 source=source_account,
             )
@@ -1107,7 +1107,7 @@ async def stellar_build_xdr(data):
                 selling=decode_asset(operation["selling"]),
                 buying=decode_asset(operation["buying"]),
                 amount=float2str(operation["amount"]),
-                price=float2str(operation["price"]),
+                price=str(operation["price"]).replace(",", "."),
                 source=source_account,
             )
         if operation["type"] == "buy":
@@ -1115,7 +1115,7 @@ async def stellar_build_xdr(data):
                 selling=decode_asset(operation["selling"]),
                 buying=decode_asset(operation["buying"]),
                 amount=float2str(operation["amount"]),
-                price=float2str(operation["price"]),
+                price=str(operation["price"]).replace(",", "."),
                 offer_id=int(operation["offer_id"]),
                 source=source_account,
             )
@@ -1130,13 +1130,17 @@ async def stellar_build_xdr(data):
         if operation["type"] == "set_options":
             threshold = operation["threshold"]
             if threshold and "/" in str(threshold):
-                low, med, high = map(int, threshold.split("/"))
+                low, med, high = (
+                    int(part) if part else None for part in threshold.split("/")
+                )
             else:
-                low = med = high = int(threshold) if threshold else None
+                low = med = high = (
+                    int(threshold) if threshold not in (None, "") else None
+                )
 
             transaction.append_set_options_op(
                 master_weight=int(operation["master"])
-                if operation.get("master")
+                if operation.get("master") not in (None, "")
                 else None,
                 med_threshold=med,
                 high_threshold=high,

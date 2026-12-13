@@ -11,7 +11,11 @@ from stellar_sdk import (
     TransactionEnvelope,
 )
 
-from routers.laboratory import _path_receive_label, validate_build_xdr_payload
+from routers.laboratory import (
+    _lab_routes,
+    _path_receive_label,
+    validate_build_xdr_payload,
+)
 
 YANDEX_METRICA_JS = "https://mc.yandex.ru/metrika/tag.js"
 YANDEX_METRICA_PIXEL = "https://mc.yandex.ru/watch/95900394"
@@ -42,7 +46,7 @@ async def test_lab_root_disables_third_party_analytics(client):
 
 
 @pytest.mark.asyncio
-async def test_lab_root_renders_all_operations_tab_with_filter(client):
+async def test_lab_root_renders_editor_and_searchable_catalog(client):
     response = await client.get("/lab")
 
     assert response.status_code == 200
@@ -50,6 +54,14 @@ async def test_lab_root_renders_all_operations_tab_with_filter(client):
     assert ">All<" in body
     assert 'id="operation-all-filter"' in body
     assert 'id="operation-all"' in body
+    assert body.count('class="btn lab-choice"') == 25
+    for key in ("buy", "sell", "sell_passive", "swap", "swap_strict_receive"):
+        assert body.count(f'value="{key}"') == 1
+    assert 'id="lab-result" class="lab-panel mt-3" hidden' in body
+    assert body.index('id="xdr-input"') < body.index('id="lab-blocks"')
+    assert 'id="lab-fold"' in body
+    assert "/static/js/lab_editor.js?" in body
+    assert "/static/css/laboratory.css?" in body
     assert 'value="payment"' in body
     assert 'value="begin_sponsoring_future_reserves"' in body
 
@@ -1413,3 +1425,68 @@ async def test_lab_update_memo_accepts_cyrillic_spaces_and_punctuation(client):
     assert response.status_code == 200
     assert await response.get_json() == {"success": True, "xdr": "BBBB"}
     update_mock.assert_called_once_with("AAAA", "Привет, MTL!")
+
+
+def test_lab_routes_order_by_numeric_quote_and_keep_equal_paths():
+    records = [
+        {"source_amount": "10", "destination_amount": "2", "path": []},
+        {"source_amount": "2", "destination_amount": "10", "path": []},
+        {
+            "source_amount": "2",
+            "destination_amount": "10",
+            "path": [{"asset_type": "native"}],
+        },
+    ]
+    for key in ("source_amount", "destination_amount"):
+        assert _lab_routes(records, key) == [
+            {"amount": row[key], "path": row["path"]}
+            for row in (records[1], records[2], records[0])
+        ]
+
+
+@pytest.mark.asyncio
+async def test_lab_payment_cards_available_in_catalog(client):
+    body = await (await client.get("/lab")).get_data(as_text=True)
+    assert "/static/js/lab_payments.js?" in body
+    for name in (
+        "payment",
+        "trust_payment",
+        "create_account",
+        "create_claimable_balance",
+        "claim_claimable_balance",
+    ):
+        assert body.count(f'value="{name}"') == 1
+
+
+@pytest.mark.asyncio
+async def test_lab_settings_cards_available_in_catalog(client):
+    body = await (await client.get("/lab")).get_data(as_text=True)
+    assert "/static/js/lab_settings.js?" in body
+    for name in (
+        "change_trust",
+        "manage_data",
+        "options",
+        "options_signer",
+        "set_trust_line_flags",
+        "bump_sequence",
+    ):
+        assert body.count(f'value="{name}"') == 1
+
+
+@pytest.mark.asyncio
+async def test_lab_pool_and_batch_cards_in_catalog(client):
+    body = await (await client.get("/lab")).get_data(as_text=True)
+    assert "/static/js/lab_pools.js?" in body
+    assert "/static/js/lab_other.js?" in body
+    for name in (
+        "liquidity_pool_deposit",
+        "liquidity_pool_withdraw",
+        "liquidity_pool_trustline",
+        "clawback",
+        "copy_multi_sign",
+        "payDivs",
+        "begin_sponsoring_future_reserves",
+        "end_sponsoring_future_reserves",
+        "revoke_sponsorship",
+    ):
+        assert body.count(f'value="{name}"') == 1

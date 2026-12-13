@@ -2,6 +2,7 @@ import asyncio
 import json
 import math
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from loguru import logger
 
 from quart import Blueprint, request, render_template, jsonify, session, current_app
@@ -18,6 +19,7 @@ from services.xdr_parser import (
 )
 from services.stellar_client import (
     PoolDataUnavailableError,
+    get_pool_data,
     stellar_build_xdr,
     decode_asset,
     float2str,
@@ -103,6 +105,14 @@ async def cmd_mtl_assets():
 
         return jsonify(result)
     return None
+
+
+@blueprint.route("/lab/pool_assets/<pool_id>")
+async def cmd_pool_assets(pool_id):
+    pool = await get_pool_data(pool_id)
+    if pool["LiquidityPoolAsset"] is None:
+        return jsonify({"error": "Pool unavailable"}), 404
+    return jsonify({"assets": [row["asset"] for row in pool["reserves"]]})
 
 
 @blueprint.route("/lab/mtl_pools", methods=["GET"])
@@ -296,7 +306,7 @@ def _is_threshold(value) -> bool:
         return True
     if isinstance(value, str) and "/" in value:
         parts = value.split("/")
-        return len(parts) == 3 and all(_is_int(part) for part in parts)
+        return len(parts) == 3 and all(part == "" or _is_int(part) for part in parts)
     return _is_int(value)
 
 
@@ -614,6 +624,8 @@ async def cmd_assets(account_id):
 
 @blueprint.route("/lab/claimable_balances/<account_id>")
 async def cmd_claimable_balances(account_id):
+    as_list = request.args.get("format") == "list"
+    balances = []
     result = {}
 
     def predicate_allows_claim(predicate, created_at_dt):
@@ -665,6 +677,8 @@ async def cmd_claimable_balances(account_id):
             return_type="json",
         )
 
+        if as_list and response.status != 200:
+            return jsonify([]), 502
         if response.status == 200:
             records = response.data.get("_embedded", {}).get("records", [])
             for record in records:
@@ -690,6 +704,16 @@ async def cmd_claimable_balances(account_id):
                     if not balance_id_full:
                         continue
 
+                    if as_list:
+                        balances.append(
+                            {
+                                "id": balance_id_full,
+                                "asset": record["asset"],
+                                "amount": record["amount"],
+                            }
+                        )
+                        break
+
                     balance_id_short = balance_id_full.lstrip("0") or balance_id_full
 
                     asset_descriptor = record.get("asset", "")
@@ -707,8 +731,10 @@ async def cmd_claimable_balances(account_id):
                     result[label] = balance_id_short
     except Exception as ex:
         logger.info(f"Failed to load claimable balances for {account_id}: {ex}")
+        if as_list:
+            return jsonify([]), 502
 
-    return jsonify(result)
+    return jsonify(balances if as_list else result)
 
 
 @blueprint.route("/lab/data/<account_id>")
@@ -756,20 +782,30 @@ async def cmd_offers(account_id):
     return jsonify(result)
 
 
+def _lab_routes(records, amount_key: str):
+    """Сохраняем все маршруты, включая одинаковые котировки."""
+    routes = [{"amount": row[amount_key], "path": row["path"]} for row in records]
+    return sorted(
+        routes,
+        key=lambda route: Decimal(route["amount"]),
+        reverse=amount_key == "destination_amount",
+    )
+
+
 @blueprint.route("/lab/path/<asset_from>/<asset_for>/<asset_sum>")
 async def cmd_path(asset_from, asset_for, asset_sum):
     result = {}
     try:
-        account = (
-            Server(horizon_url="https://horizon.stellar.org")
-            .strict_send_paths(
-                source_asset=decode_asset(asset_from),
-                source_amount=float2str(asset_sum),
-                destination=[decode_asset(asset_for)],
-            )
-            .call()
+        query = Server(horizon_url="https://horizon.stellar.org").strict_send_paths(
+            source_asset=decode_asset(asset_from),
+            source_amount=float2str(asset_sum),
+            destination=[decode_asset(asset_for)],
         )
-        for record in account["_embedded"]["records"]:
+        response = await asyncio.to_thread(query.call)
+        records = response["_embedded"]["records"]
+        if request.args.get("format") == "routes":
+            return jsonify(_lab_routes(records, "destination_amount"))
+        for record in records:
             destination_asset_code = (
                 record["destination_asset_code"]
                 if record.get("destination_asset_code")
@@ -780,6 +816,8 @@ async def cmd_path(asset_from, asset_for, asset_sum):
             )
     except Exception as e:
         logger.info(f"Error: {e}")
+        if request.args.get("format") == "routes":
+            return jsonify([]), 502
     return jsonify(result)
 
 
@@ -809,24 +847,26 @@ async def cmd_path_receive(asset_from, asset_for, asset_sum):
     """
     result = {}
     try:
-        paths = (
-            Server(horizon_url="https://horizon.stellar.org")
-            .strict_receive_paths(
-                # stellar_sdk ждет список ассетов (или account id), а не
-                # одиночный Asset: convert_assets_to_horizon_param() итерирует его.
-                [decode_asset(asset_from)],
-                decode_asset(asset_for),
-                float2str(asset_sum),
-            )
-            .call()
+        query = Server(horizon_url="https://horizon.stellar.org").strict_receive_paths(
+            # stellar_sdk ждет список ассетов (или account id), а не
+            # одиночный Asset: convert_assets_to_horizon_param() итерирует его.
+            [decode_asset(asset_from)],
+            decode_asset(asset_for),
+            float2str(asset_sum),
         )
-        for record in paths["_embedded"]["records"]:
+        response = await asyncio.to_thread(query.call)
+        records = response["_embedded"]["records"]
+        if request.args.get("format") == "routes":
+            return jsonify(_lab_routes(records, "source_amount"))
+        for record in records:
             label = _path_receive_label(record, result)
             result[label] = json.dumps(
                 {"path": record["path"], "send_max": record["source_amount"]}
             )
     except Exception as e:
         logger.info(f"Error: {e}")
+        if request.args.get("format") == "routes":
+            return jsonify([]), 502
     return jsonify(result)
 
 

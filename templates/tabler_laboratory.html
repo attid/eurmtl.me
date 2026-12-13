@@ -1,314 +1,140 @@
 {% extends 'tabler_base.html' %}
 
-{% block page_title %}Laboratory. Easy way to build transaction{% endblock %}
+{% block page_title %}Laboratory{% endblock %}
 
+{% block head_scripts %}<link rel="stylesheet" href="/static/css/laboratory.css?20261213">{% endblock %}
 {% block analytics_head %}{% endblock %}
 {% block analytics_body %}
 <div aria-hidden="true"><img src="https://mc.yandex.ru/watch/95900394" referrerpolicy="no-referrer-when-downgrade" style="position:absolute; left:-9999px;" alt=""></div>
 {% endblock %}
 
 {% block content %}
-<section id="main">
-    <div class="new-operation mb-3"></div>
-
-    <div class="card mb-3">
-        <div class="card-header">
-            <ul class="nav nav-tabs card-header-tabs">
-                <li class="nav-item">
-                    <a href="#payments" class="nav-link active" data-bs-toggle="tab">Платежи</a>
-                </li>
-                <li class="nav-item">
-                    <a href="#settings" class="nav-link" data-bs-toggle="tab">Настройки</a>
-                </li>
-                 <li class="nav-item">
-                    <a href="#pools" class="nav-link" data-bs-toggle="tab">Пулы</a>
-                </li>
-                <li class="nav-item">
-                    <a href="#batch-operations" class="nav-link" data-bs-toggle="tab">Пакетные операции</a>
-                </li>
-                <li class="nav-item">
-                    <a href="#all-operations" class="nav-link" data-bs-toggle="tab">All</a>
-                </li>
-            </ul>
+<section id="lab">
+    <div class="lab-line mb-3">
+        <h3 class="m-0">Transaction <span class="badge bg-green-lt ms-1">Public network</span></h3>
+        <button class="btn" id="show-import" aria-controls="lab-import" aria-expanded="false"><i class="ti ti-upload me-2"></i>Import XDR</button>
+    </div>
+    <div id="lab-import" class="lab-panel mb-3" hidden>
+        <label for="xdr-input" class="form-label">Transaction XDR</label>
+        <textarea id="xdr-input" class="form-control font-monospace mb-3" rows="4" spellcheck="false">{{import_xdr}}</textarea>
+        <div class="lab-actions">
+            <button class="btn btn-primary" onclick="importTransaction()">Replace transaction</button>
+            <button class="btn" onclick="importOperations()">Append operations</button>
+            <button id="decode-input-btn" class="btn" data-mode="text" onclick="decodeInputXdr()"><span data-role="decode-label">Decode to Text</span></button>
         </div>
-        <div class="card-body tab-content">
-            <div class="tab-pane fade show active" id="payments">
-                <div class="mb-3">
-                    <label for="operation" class="form-label">Выберите операцию</label>
-                    <select id="operation" name="operation" class="form-select" onchange="addOperation(this)">
-                        <option value="" disabled selected>Choose operation type</option>
-                        <option value="payment">Payment</option>
-                        <option value="trust_payment">Payment with Trust</option>
-                        <option value="buy">Buy</option>
-                        <option value="sell">Sell</option>
-                        <option value="sell_passive">Sell passive</option>
-                        <option value="swap">Swap</option>
-                        <option value="swap_strict_receive">Swap (strict receive)</option>
-                        <option value="create_account">Create account</option>
-                        <option value="create_claimable_balance">Create Claimable Balance</option>
-                        <option value="claim_claimable_balance">Claim Claimable Balance</option>
+        <div id="input-response" class="mt-3 text-break" style="display:none"><div id="input-decode"></div></div>
+    </div>
+    <div id="lab-form">
+        <div id="firstCard">
+            <div class="lab-fields">
+                <div id="lab-source"></div>
+                <div>
+                    <label class="form-label" for="memo_type">Memo</label>
+                    <select id="memo_type" class="form-select" onchange="updateMemoField()">
+                        <option value="none">None</option>
+                        <option value="memo_text">Text</option>
+                        <option value="memo_hash">Hash</option>
                     </select>
                 </div>
-            </div>
-
-            <div class="tab-pane fade" id="settings">
-                <div class="mb-3">
-                    <label for="operation-settings" class="form-label">Выберите операцию</label>
-                    <select id="operation-settings" name="operation-settings" class="form-select"
-                            onchange="addOperation(this)">
-                        <option value="" disabled selected>Choose operation type</option>
-                        <option value="change_trust">Change Trust</option>
-                        <option value="manage_data">Manage Data</option>
-                        <option value="options">Set Option</option>
-                        <option value="options_signer">Set Option (Signer)</option>
-                        <option value="set_trust_line_flags">Set TrustLine Flags</option>
-                        <option value="bump_sequence">Bump Sequence</option>
-                    </select>
+                <div>
+                    <label class="form-label" for="sequence">Sequence</label>
+                    <div class="input-group">
+                        <input id="sequence" class="form-control" inputmode="numeric" placeholder="Auto">
+                        <button class="btn btn-icon" title="Load next sequence" aria-label="Load next sequence" onclick="fetchSequence(this)"><i class="ti ti-refresh"></i></button>
+                    </div>
                 </div>
             </div>
-
-            <div class="tab-pane fade" id="pools">
-                <div class="mb-3">
-                    <label for="operation-pools" class="form-label">Выберите операцию</label>
-                    <select id="operation-pools" name="operation-pools" class="form-select"
-                            onchange="addOperation(this)">
-                        <option value="" disabled selected>Choose operation type</option>
-                        <option value="liquidity_pool_deposit">Liquidity Pool Deposit</option>
-                        <option value="liquidity_pool_withdraw">Liquidity Pool Withdraw</option>
-                        <option value="liquidity_pool_trustline">Liquidity Pool Trustline</option>
-                    </select>
-                </div>
-            </div>
-
-            <div class="tab-pane fade" id="batch-operations">
-                <div class="mb-3">
-                    <label for="operation-batch" class="form-label">Выберите операцию</label>
-                    <select id="operation-batch" name="operation-batch" class="form-select"
-                            onchange="addOperation(this)">
-                        <option value="" disabled selected>Choose operation type</option>
-                        <option value="clawback">Clawback</option>
-                        <option value="copy_multi_sign">Copy Multi Sign</option>
-                        <option value="payDivs">Pay Divs</option>
-                        <option value="begin_sponsoring_future_reserves">Begin Sponsoring Future Reserves</option>
-                        <option value="end_sponsoring_future_reserves">End Sponsoring Future Reserves</option>
-                        <option value="revoke_sponsorship">Revoke Sponsorship</option>
-                    </select>
-                </div>
-            </div>
-
-            <div class="tab-pane fade" id="all-operations">
-                <div class="mb-3">
-                    <label for="operation-all-filter" class="form-label">Поиск по названию</label>
-                    <input type="text" id="operation-all-filter" class="form-control" placeholder="Например: payment, sponsor, trust"
-                           oninput="filterAllOperations(this.value)">
-                </div>
-                <div class="mb-3">
-                    <label for="operation-all" class="form-label">Все операции</label>
-                    <select id="operation-all" name="operation-all" class="form-select"
-                            onchange="addOperation(this)">
-                        <option value="" data-role="operation-placeholder" disabled selected>Choose operation type</option>
-                        <option value="payment">Payment</option>
-                        <option value="trust_payment">Payment with Trust</option>
-                        <option value="buy">Buy</option>
-                        <option value="sell">Sell</option>
-                        <option value="sell_passive">Sell passive</option>
-                        <option value="swap">Swap</option>
-                        <option value="swap_strict_receive">Swap (strict receive)</option>
-                        <option value="create_account">Create account</option>
-                        <option value="create_claimable_balance">Create Claimable Balance</option>
-                        <option value="claim_claimable_balance">Claim Claimable Balance</option>
-                        <option value="change_trust">Change Trust</option>
-                        <option value="manage_data">Manage Data</option>
-                        <option value="options">Set Option</option>
-                        <option value="options_signer">Set Option (Signer)</option>
-                        <option value="set_trust_line_flags">Set TrustLine Flags</option>
-                        <option value="bump_sequence">Bump Sequence</option>
-                        <option value="liquidity_pool_deposit">Liquidity Pool Deposit</option>
-                        <option value="liquidity_pool_withdraw">Liquidity Pool Withdraw</option>
-                        <option value="liquidity_pool_trustline">Liquidity Pool Trustline</option>
-                        <option value="clawback">Clawback</option>
-                        <option value="copy_multi_sign">Copy Multi Sign</option>
-                        <option value="payDivs">Pay Divs</option>
-                        <option value="begin_sponsoring_future_reserves">Begin Sponsoring Future Reserves</option>
-                        <option value="end_sponsoring_future_reserves">End Sponsoring Future Reserves</option>
-                        <option value="revoke_sponsorship">Revoke Sponsorship</option>
-                    </select>
-                </div>
+            <div class="mt-3" id="memo-input-field" style="display:none">
+                <label class="form-label" for="memo">Memo value</label>
+                <input type="text" id="memo" class="form-control" maxlength="28">
             </div>
         </div>
+        <div class="lab-line mt-4 mb-2">
+            <h3 class="m-0">Operations <span class="badge bg-blue-lt" id="lab-count" aria-live="polite">0</span></h3>
+            <button class="btn btn-link px-0" id="lab-fold" hidden>Collapse all</button>
+        </div>
+        <div id="lab-blocks"></div>
     </div>
-
-    <div class="card mb-3">
-        <div class="card-body">
-            <div class="btn-group mb-3 d-flex">
-                <button type="button" id="get_xdr" class="btn btn-primary me-2" onclick="handleXDR()">
-                    Get XDR<i class="ti ti-calculator ms-2"></i>
-                </button>
-            </div>
-
-            <!-- Новая карточка под кнопкой -->
-            <div class="card mb-3">
-                <div class="card-body">
-                    <p class="tx-body text-break user-select-all cursor-pointer"></p>
-                </div>
+    <button class="btn w-100" id="lab-add" hidden aria-controls="lab-catalog" aria-expanded="true"><i class="ti ti-plus me-2"></i>Add operation</button>
+    {% set groups = [
+        ('Payments', 'send', [('payment','Payment'), ('trust_payment','Payment with Trust'), ('create_account','Create account'), ('create_claimable_balance','Create claimable balance'), ('claim_claimable_balance','Claim balance')]),
+        ('Trading', 'arrows-exchange', [('swap','Swap · Send exact'), ('swap_strict_receive','Swap · Receive exact'), ('buy','Buy'), ('sell','Sell'), ('sell_passive','Sell passive')]),
+        ('Account', 'settings', [('change_trust','Change Trust'), ('manage_data','Manage Data'), ('options','Set Options'), ('options_signer','Set Signer'), ('set_trust_line_flags','Trustline Flags'), ('bump_sequence','Bump Sequence')]),
+        ('Pools', 'droplet', [('liquidity_pool_deposit','Pool deposit'), ('liquidity_pool_withdraw','Pool withdrawal'), ('liquidity_pool_trustline','Pool trustline')]),
+        ('Other', 'layers-intersect', [('clawback','Clawback'), ('copy_multi_sign','Copy Multi Sign'), ('payDivs','Pay dividends'), ('begin_sponsoring_future_reserves','Begin sponsorship'), ('end_sponsoring_future_reserves','End sponsorship'), ('revoke_sponsorship','Revoke sponsorship')])
+    ] %}
+    <div class="lab-panel" id="lab-catalog">
+        <div class="lab-line mb-3">
+            <input id="operation-all-filter" type="search" class="form-control" placeholder="Search operations…" aria-label="Search operations">
+            <button id="close-catalog" class="btn btn-icon" aria-label="Close catalog"><i class="ti ti-x"></i></button>
+        </div>
+        <div class="lab-actions mb-3" id="lab-categories">
+            <button class="btn btn-sm btn-primary" data-group="All" aria-pressed="true">All</button>
+            {% for group, icon, items in groups %}
+            <button class="btn btn-sm" data-group="{{ group }}" aria-pressed="false">{{ group }}</button>
+            {% endfor %}
+        </div>
+        <div id="operation-all">
+            {% for group, icon, items in groups %}
+            {% for key, name in items %}
+            <button class="btn lab-choice" {% if key in ("payment", "swap", "change_trust") %}data-quick{% endif %} value="{{ key }}" data-category="{{ group }}"><i class="ti ti-{{ icon }}"></i>{{ name }}</button>
+            {% endfor %}
+            {% endfor %}
+        </div>
+        <div class="text-secondary" id="lab-empty" hidden>No operations found.</div>
+    </div>
+    <div class="lab-line mt-3">
+        <span class="text-secondary" id="lab-status" role="status">Add an operation to begin</span>
+        <button class="btn btn-primary" id="get_xdr" onclick="handleXDR()" disabled>Build XDR <i class="ti ti-arrow-right ms-2"></i></button>
+    </div>
+    <section id="lab-result" class="lab-panel mt-3" hidden>
+        <div class="lab-line mb-2"><h3 class="m-0">Transaction XDR</h3><span id="lab-signed" class="badge bg-green-lt" hidden>Signed</span></div>
+        <div id="built-xdr" class="tx-body text-break font-monospace user-select-all mb-3"></div>
+        <div class="lab-actions">
+            <button class="btn" onclick="copy_tx()"><i class="ti ti-copy me-2"></i>Copy XDR</button>
+            <button class="btn" id="decode-btn" data-mode="text" onclick="getDecode()"><span data-role="decode-label">Decode to Text</span></button>
+            <button class="btn btn-primary" onclick="show_sign_div()" id="signButton0">Sign here</button>
+        </div>
+        <div class="mt-3" id="signP" style="display:none">
+            <label class="form-label" for="private_key">Private key · Sign locally in this browser</label>
+            <div class="input-group">
+                <input type="password" id="private_key" class="form-control" placeholder="S…" autocomplete="off">
+                <button class="btn btn-primary" id="signButton" onclick="sign_tx()">Sign</button>
             </div>
         </div>
-    </div>
-    <div class="mb-3" id="signP" style="display: none;">
-        <label class="form-label" for="private_key">Private Key</label>
-        <input type="password" id="private_key" name="private_key" class="form-control" placeholder="Private key with S"
-               value="" oninput="sign_tx()" onpaste="sign_tx()" autocomplete="off">
-    </div>
-    <div class="btn-group d-flex mb-3 ">
-        <button class="btn btn-primary me-2" onclick="copy_tx()">
-            <i class="ti ti-copy me-2"></i>Copy Transaction
-        </button>
-        <button id="decode-btn" class="btn btn-info me-2" type="button" data-mode="text" onclick="getDecode()">
-            <i class="ti ti-code me-2"></i><span data-role="decode-label">Decode to Text</span>
-        </button>
-        <button type="button" class="btn btn-info me-2" onclick="sign_tx()" style="display: none;" id="signButton">
-            <i class="ti ti-pencil me-2"></i>Sign
-        </button>
-        <button type="button" class="btn btn-warning" onclick="show_sign_div()" id="signButton0">
-            <i class="ti ti-pencil me-2"></i>Sign Here
-        </button>
-        <button type="button" class="btn btn-success" onclick="send_tx()" id="sendButton" style="display: none;">
-            <i class="ti ti-send me-2"></i>Send to Stellar Network
-        </button>
-    </div>
-    <div id="responseCard" class="card" style="display: none;">
-        <div class="card-body" id="responseDiv">
-            <!-- Content dynamically injected here -->
-        </div>
-    </div>
-
-    <div class="card mb-3">
-        <div class="card-body">
-            <div class="mb-3">
-                <label for="xdr-input" class="form-label">XDR Input</label>
-                <textarea id="xdr-input" class="form-control" rows="5">{{import_xdr}}</textarea>
-            </div>
-
-            <div class="btn-group d-flex flex-wrap mb-3">
-                <button type="button" class="btn btn-primary me-2 mb-2" onclick="importTransaction()">
-                    Импортировать транзакцию
-                </button>
-                <button type="button" class="btn btn-primary me-2 mb-2" onclick="importOperations()">
-                    Импортировать операции
-                </button>
-                <button id="decode-input-btn" class="btn btn-info mb-2" type="button" data-mode="text" onclick="decodeInputXdr()">
-                    <i class="ti ti-code me-2"></i><span data-role="decode-label">Decode to Text</span>
-                </button>
-            </div>
-        </div>
-    </div>
-
+        <button class="btn btn-success mt-3" onclick="send_tx()" id="sendButton" style="display:none">Send to Stellar Network</button>
+        <div id="responseCard" class="mt-3 text-break" style="display:none"><div id="responseDiv"></div></div>
+    </section>
 </section>
 {% endblock %}
 
 {% block bottom_scripts %}
-<script src="/static/js/main.js?6_21"></script>
+<script src="/static/js/main.js?20261213-5"></script>
+<script src="/static/js/lab_pools.js?20261213"></script>
+<script src="/static/js/lab_other.js?20261213"></script>
+<script src="/static/js/lab_settings.js?20261213-5"></script>
+<script src="/static/js/lab_payments.js?20261213-5"></script>
+<script src="/static/js/lab_trading.js?20261213-5"></script>
+<script src="/static/js/lab_editor.js?20261213"></script>
 <script src="/static/js/xdr_decode_toggle.js"></script>
 <script src="/static/js/stellar-sdk.min.js"></script>
 <script>
     $(document).ready(function() {
         initLab();
     });
-    const defXdrDiv = document.querySelector(".tx-body");
+    const defXdrDiv = document.querySelector("#built-xdr");
     const decodeButton = document.querySelector('#decode-btn');
     const decodeInputButton = document.querySelector('#decode-input-btn');
-    const responseCard = document.querySelector('#responseCard');
-    const responseDiv = document.querySelector('#responseDiv');
     const xdrInput = document.querySelector('#xdr-input');
 
-    function safeToast(message, level) {
-        if (typeof showToast === 'function') {
-            showToast(message, level);
-        }
-    }
-
-    function filterAllOperations(query) {
-        const select = document.getElementById('operation-all');
-        if (!select) {
-            return;
-        }
-
-        const normalizedQuery = (query || '').trim().toLowerCase();
-        const options = select.querySelectorAll('option:not([data-role="operation-placeholder"])');
-
-        options.forEach((option) => {
-            const matches = !normalizedQuery || option.textContent.toLowerCase().includes(normalizedQuery);
-            option.hidden = !matches;
-        });
-
-        if (select.selectedOptions.length && select.selectedOptions[0].hidden) {
-            select.selectedIndex = 0;
-        }
-    }
-
     function getDecode() {
-        if (typeof toggleXdrDecode !== 'function') {
-            console.warn('toggleXdrDecode helper is unavailable');
-            return;
-        }
-
-        const emptyMessage = 'Transaction body is empty';
-
-        return toggleXdrDecode({
-            button: decodeButton,
-            responseCard,
-            responseDiv,
-            getXdr: () => (defXdrDiv ? defXdrDiv.innerText : ''),
-            decodeText: async () => {
-                const xdr = defXdrDiv ? defXdrDiv.innerText : '';
-                if (!xdr.trim()) {
-                    return '';
-                }
-                const response = await $.ajax({
-                    url: '/remote/decode',
-                    method: 'POST',
-                    contentType: 'application/json',
-                    data: JSON.stringify({ xdr }),
-                    dataType: 'json'
-                });
-                return response && response.text ? response.text : '';
-            },
-            onEmptyText: () => safeToast(emptyMessage, 'danger'),
-            onMissingXdr: () => safeToast(emptyMessage, 'danger')
-        });
+        return LabEditor.decode(decodeButton, 'responseCard', 'responseDiv', defXdrDiv.textContent);
     }
 
     function decodeInputXdr() {
-        if (typeof toggleXdrDecode !== 'function') {
-            console.warn('toggleXdrDecode helper is unavailable');
-            return;
-        }
-
-        const emptyMessage = 'XDR input is empty';
-
-        return toggleXdrDecode({
-            button: decodeInputButton,
-            responseCard,
-            responseDiv,
-            getXdr: () => (xdrInput ? xdrInput.value : ''),
-            decodeText: async () => {
-                const xdr = xdrInput ? xdrInput.value : '';
-                if (!xdr.trim()) {
-                    return '';
-                }
-                const response = await $.ajax({
-                    url: '/remote/decode',
-                    method: 'POST',
-                    contentType: 'application/json',
-                    data: JSON.stringify({ xdr }),
-                    dataType: 'json'
-                });
-                return response && response.text ? response.text : '';
-            },
-            onEmptyText: () => safeToast(emptyMessage, 'danger'),
-            onMissingXdr: () => safeToast(emptyMessage, 'danger')
-        });
+        return LabEditor.decode(decodeInputButton, 'input-response', 'input-decode', xdrInput.value);
     }
+
     async function copy_tx() {
         if (!navigator.clipboard) {
             showToast('Clipboard API не доступен', 'danger');
@@ -319,11 +145,10 @@
     }
     function show_sign_div() {
         const signDiv = document.getElementById('signP');
-        const signButton = document.getElementById('signButton');
         const signButton0 = document.getElementById('signButton0');
 
         signDiv.style.display = 'block';
-        signButton.style.display = 'block';
+        document.getElementById('private_key').focus();
         signButton0.style.display = 'none';
     }
 
@@ -332,11 +157,9 @@
         let privateKey = document.getElementById("private_key").value;
 
         if (!privateKey || privateKey.length < 56) {
-            console.log('Приватный ключ пуст или короче 56 символов');
+            showToast('Enter a private key to sign.', 'warning');
             return;
         }
-
-        const server = new StellarSdk.Horizon.Server('https://horizon.stellar.org');
 
         try {
             let sourceKeys = StellarSdk.Keypair.fromSecret(privateKey);
@@ -356,7 +179,10 @@
             transaction.sign(sourceKeys);
 
             let signedXDR = transaction.toEnvelope().toXDR().toString('base64');
-            defXdrDiv.innerText = signedXDR;
+            defXdrDiv.textContent = signedXDR;
+            document.getElementById('private_key').value = '';
+            document.getElementById('lab-signed').hidden = false;
+            LabEditor.resetDecode(decodeButton, 'responseCard', 'responseDiv');
 
             showToast('Transaction signed successfully', 'success');
             const sendButton = document.getElementById('sendButton');
