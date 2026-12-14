@@ -164,6 +164,61 @@ class TransactionService:
         await self.session.commit()
         return hashes
 
+    async def reading_transactions(
+        self, reading_uuids: list[str], user_id: int = 0
+    ) -> Dict[str, list[Dict[str, Any]]]:
+        """Транзакции чтений D2 по привязке d2_uuid: вес по счетам, готовность, мой статус.
+
+        Возвращает {reading_uuid: [{hash, description, state, weights, reached, ready,
+        my_signature}]}. Готова — все счета набрали порог и транзакция не отправлена.
+        """
+        reading_uuids = [uuid for uuid in reading_uuids if uuid]
+        if not reading_uuids:
+            return {}
+        rows = (
+            await self.session.execute(
+                select(
+                    Transactions.hash,
+                    Transactions.description,
+                    Transactions.state,
+                    Transactions.json,
+                    Transactions.d2_uuid,
+                )
+                .where(Transactions.d2_uuid.in_(reading_uuids))
+                .order_by(Transactions.add_dt, Transactions.hash)
+            )
+        ).all()
+        signed = await self.repo.visible_signers_for_page([row.hash for row in rows])
+        my_keys = await self.my_signer_keys(user_id)
+        result: Dict[str, list[Dict[str, Any]]] = {}
+        for row in rows:
+            accounts = _account_signers(row.json, signed.get(row.hash, set()))
+            done = row.state in (2, 3)
+            reached = sum(
+                1
+                for _, threshold, has_votes, _ in accounts
+                if threshold == 0 or has_votes >= threshold
+            )
+            result.setdefault(row.d2_uuid, []).append(
+                {
+                    "hash": row.hash,
+                    "description": row.description,
+                    "state": row.state,
+                    "weights": [
+                        (source, has_votes, threshold)
+                        for source, threshold, has_votes, _ in accounts
+                    ],
+                    "reached": reached,
+                    "ready": not done and bool(accounts) and reached == len(accounts),
+                    "my_signature": (
+                        signature_status(my_keys, accounts)
+                        if my_keys and not done
+                        else None
+                    ),
+                }
+            )
+        return result
+
     async def my_signer_keys(self, user_id: int) -> set[str]:
         """Публичные ключи пользователя: t_signers по tg_id и EURMTL_users по telegram_id."""
         if not user_id or int(user_id) <= 0:

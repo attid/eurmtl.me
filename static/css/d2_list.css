@@ -1,0 +1,49 @@
+/* Карточки транзакций в списке вопросов D2 — по эскизу из треда о редизайне D2. */
+.txgroup { display: grid; gap: 6px; margin-top: 8px; max-width: 46rem; }
+.tx { background: var(--tblr-bg-surface, #fff); border: 1px solid var(--tblr-border-color, #dce4ee); border-radius: 8px; line-height: 1.4; }
+.tx:hover { border-color: #a9c7e9; }
+.txmain { display: flex; align-items: center; gap: 12px; padding: 10px 12px; cursor: pointer; list-style: none; }
+.txmain::-webkit-details-marker { display: none; }
+.txicon {
+    display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+    width: 35px; height: 35px; border-radius: 8px; font-size: 21px;
+    background: var(--tblr-bg-surface-secondary, #edf0f5); color: #8191a6;
+}
+.tx-sent .txicon, .tx-ready .txicon { background: #e5f6ec; color: #16814a; }
+.txbody { flex: 1; min-width: 0; }
+.tname { font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
+.txmeta { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 12px; color: #77879b; margin-top: 4px; }
+.txmeta .published { color: #16814a; font-weight: 550; }
+.txmeta .mine { color: #c26a00; font-weight: 550; }
+.txmeta .sep { color: #c7d0dd; }
+.txright { display: flex; align-items: center; gap: 8px; }
+.tx-pill {
+    padding: 6px 8px; border-radius: 5px; font-size: 12px; font-weight: 550; white-space: nowrap;
+    color: #526983; background: var(--tblr-bg-surface-secondary, #f1f4f8);
+}
+.tx-pill::after { content: " ⌄"; }
+.tx[open] .tx-pill::after { content: " ⌃"; }
+.linkbtn { color: var(--tblr-primary, #206bc4); display: flex; padding: 5px; border-radius: 5px; }
+.linkbtn:hover { background: var(--tblr-primary-lt, #edf4ff); }
+.extra { border-top: 1px solid var(--tblr-border-color, #e7edf4); background: var(--tblr-bg-surface-secondary, #f8fafc); padding: 12px 14px; }
+.extrahead { font-size: 11px; font-weight: 650; letter-spacing: .8px; text-transform: uppercase; color: #8391a5; margin-bottom: 10px; }
+.weight { display: grid; grid-template-columns: 6.5rem 1fr 3.75rem; align-items: center; gap: 12px; margin: 8px 0; font-size: 12px; }
+.weight a { font-family: var(--tblr-font-monospace, monospace); color: #507098; }
+.weight b { text-align: right; font-weight: 600; color: #75869b; }
+.weight b.reached { color: #16814a; }
+.track { display: block; height: 5px; border-radius: 8px; background: #dfe6ef; overflow: hidden; }
+.fill { display: block; height: 100%; border-radius: 8px; background: #2fb344; }
+.txfooter {
+    display: flex; justify-content: space-between; flex-wrap: wrap; gap: 9px;
+    border-top: 1px solid var(--tblr-border-color, #e3e9f0); margin-top: 10px; padding-top: 10px;
+    font-size: 12px; color: #7b899d;
+}
+.txfooter a { font-weight: 550; }
+@media (max-width: 510px) {
+    .txmain { padding: 10px; gap: 8px; flex-wrap: wrap; }
+    .txicon { width: 30px; height: 30px; }
+    .txbody { flex-basis: calc(100% - 40px); }
+    .txright { width: 100%; justify-content: space-between; padding-left: 38px; }
+    .weight { grid-template-columns: 5.5rem 1fr 3.5rem; gap: 7px; }
+    .txfooter { overflow-wrap: anywhere; }
+}

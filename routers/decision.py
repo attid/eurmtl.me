@@ -9,6 +9,7 @@ from quart import (
     flash,
     jsonify,
     session,
+    current_app,
     redirect,
     abort,
     Response,
@@ -22,6 +23,7 @@ from other.cache_tools import AsyncTTLCache
 from services.rich_converter import html_to_rich_message
 from other.telegram_tools import skynet_bot
 from other.grist_tools import DEFAULT_ORG_NAME
+from services.transaction_service import TransactionService
 from services.d2_readings import (
     SOURCE_WEB,
     Actor,
@@ -227,6 +229,9 @@ async def _org_visible(org_name: str) -> bool:
     visible_orgs = await _user_visible_orgs()
     return org_name in visible_orgs
 
+
+# Открытые чтения: для них список показывает ход подписания транзакций.
+D2_OPEN_STATUSES = ("❗️ #active", "‼️ #control")
 
 statuses = (
     "❗️ #active",
@@ -1394,6 +1399,23 @@ async def cmd_d2_template_from():
     return redirect(f"/d2/{template_uuid}")
 
 
+async def _d2_transactions(rows: list[dict]) -> dict:
+    """Транзакции открытых чтений строк списка одним пакетом (для залогиненного — с моим статусом)."""
+    uuids = [
+        row["published_uuid"]
+        for row in rows
+        if row["published_uuid"] and row["published_status"] in D2_OPEN_STATUSES
+    ]
+    async with current_app.db_pool() as db_session:
+        return await TransactionService(db_session).reading_transactions(
+            uuids, int(session.get("userdata", {}).get("id", 0))
+        )
+
+
+def _has_ready(row: dict, tx_by_reading: dict) -> bool:
+    return any(tx["ready"] for tx in tx_by_reading.get(row["published_uuid"], []))
+
+
 @blueprint.route("/d2/fragment/edit", methods=("GET",))
 async def cmd_d2_edit():
     # Список живёт в воркспейсе: нет валидной сессии — на выбор воркспейса.
@@ -1432,6 +1454,7 @@ async def cmd_d2_edit():
         question_id = question.get("id")
         org = question.get("ORG") or DEFAULT_ORG_NAME
         readings = data_by_question.get(question_id, [])
+        published = [r for r in readings if r["telegram_link"]]
         max_reading = max((r["reading"] for r in readings), default=0)
         status = ""
         for r in readings:
@@ -1453,6 +1476,17 @@ async def cmd_d2_edit():
                     if readings
                     else ""
                 ),
+                # Последнее опубликованное чтение: привязки транзакций живут у опубликованных.
+                "published_uuid": (
+                    sorted(published, key=lambda r: r["reading"])[-1]["uuid"]
+                    if published
+                    else ""
+                ),
+                "published_status": (
+                    sorted(published, key=lambda r: r["reading"])[-1]["status"]
+                    if published
+                    else ""
+                ),
                 "is_draft": bool(readings)
                 and all(not r["telegram_link"] for r in readings),
             }
@@ -1465,6 +1499,7 @@ async def cmd_d2_edit():
 
     status_param = request.args.get("status")
     query = (request.args.get("q") or "").strip().lower()
+    tx_by_reading: dict = {}
     explicit_status = bool(status_param)  # владелец сам выбрал статус
     # Статус применяется только если юзер ВЫБРАЛ его в комбобоксе
     # (onchange ставит status_changed=1). Enter в поле поиска сабмитит
@@ -1483,15 +1518,14 @@ async def cmd_d2_edit():
         filtered = items
         if explicit_status:
             if status_param == "active":
-                filtered = [
-                    row
-                    for row in items
-                    if row["status"] in ("❗️ #active", "‼️ #control")
-                ]
+                filtered = [row for row in items if row["status"] in D2_OPEN_STATUSES]
             elif status_param == "drafts":
                 filtered = [row for row in items if row["is_draft"]]
             elif status_param == "all":
                 pass
+            elif status_param == "ready":
+                tx_by_reading = await _d2_transactions(filtered)
+                filtered = [row for row in filtered if _has_ready(row, tx_by_reading)]
             elif status_param in statuses:
                 filtered = [row for row in items if row["status"] == status_param]
     else:
@@ -1501,14 +1535,15 @@ async def cmd_d2_edit():
         if status_param == "active" or not status_param:
             # «Требует внимания»: активные + контроль (решение владельца
             # 2026-10-10; ☑️ #next — конечный статус, в агрегат не входит).
-            filtered = [
-                row for row in items if row["status"] in ("❗️ #active", "‼️ #control")
-            ]
+            filtered = [row for row in items if row["status"] in D2_OPEN_STATUSES]
         elif status_param == "drafts":
             # Черновики: все чтения без TELEGRAM_LINK.
             filtered = [row for row in items if row["is_draft"]]
         elif status_param == "all":
             filtered = items
+        elif status_param == "ready":
+            tx_by_reading = await _d2_transactions(items)
+            filtered = [row for row in items if _has_ready(row, tx_by_reading)]
         elif status_param in statuses:
             filtered = [row for row in items if row["status"] == status_param]
         else:
@@ -1533,6 +1568,8 @@ async def cmd_d2_edit():
     total_pages = max((len(filtered) + per_page - 1) // per_page, 1)
     page = min(page, total_pages)
     page_items = filtered[(page - 1) * per_page : page * per_page]
+    if status_param != "ready":
+        tx_by_reading = await _d2_transactions(page_items)
 
     if query and not explicit_status:
         # Поиск без явного статуса: комбобокс на «Все» (фильтр не применён).
@@ -1556,6 +1593,8 @@ async def cmd_d2_edit():
         status_filter=status_filter,
         query=query,
         statuses=statuses,
+        status_selected=status_selected,
+        tx_by_reading=tx_by_reading,
         d2_hide_list_link=True,
         **await _d2_workspace_context(),
     )

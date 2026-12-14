@@ -5,11 +5,13 @@ Grist-двойник и Telegram-двойник по HTTP, публикация 
 с опубликованным чтением 1.
 """
 
+import json
+
 import pytest
 from sqlalchemy import select
 from stellar_sdk import Account, Keypair, Network, TransactionBuilder
 
-from db.sql_models import Transactions
+from db.sql_models import Signatures, Signers, Transactions
 from other.grist_tools import MTLGrist, grist_manager
 from routers.decision import _d2_invalidate_cache
 
@@ -33,24 +35,45 @@ def _envelope(source: str, sequence: int):
 
 
 async def _transactions(db_session):
-    """Первая транзакция связывается полным хешем, вторая — 32-символьным uuid."""
-    source = Keypair.random().public_key
+    """Две транзакции одного счёта с порогом 1: у первой есть подпись (готова),
+    у второй нет (0 / 1). Первая связывается полным хешем, вторая — 32-символьным uuid."""
+    source = Keypair.random()
+    public = source.public_key
+    hint = source.signature_hint().hex()
+    snapshot = json.dumps({public: {"threshold": 1, "signers": [[public, 1, hint]]}})
+    signer = Signers(username="signer", public_key=public, signature_hint=hint)
+    db_session.add(signer)
+    await db_session.flush()
     rows = []
     for sequence, uuid in ((1, "1" * 32), (2, "b" * 32)):
-        envelope = _envelope(source, sequence)
-        rows.append(
-            Transactions(
-                hash=envelope.hash_hex(),
-                body=envelope.to_xdr(),
-                uuid=uuid,
-                description=f"tx {sequence}",
-                source_account=source,
-                json="{}",
-            )
+        envelope = _envelope(public, sequence)
+        row = Transactions(
+            hash=envelope.hash_hex(),
+            body=envelope.to_xdr(),
+            uuid=uuid,
+            description=f"tx {sequence}",
+            source_account=public,
+            json=snapshot,
         )
+        rows.append(row)
+        if sequence == 1:
+            envelope.sign(source)
+            db_session.add(
+                Signatures(
+                    transaction_hash=row.hash,
+                    signer_id=signer.id,
+                    signature_xdr=envelope.signatures[-1].to_xdr_object().to_xdr(),
+                )
+            )
     db_session.add_all(rows)
     await db_session.commit()
     return rows
+
+
+async def _list(client, query_string=None):
+    response = await client.get("/d2/fragment/edit", query_string=query_string)
+    assert response.status_code == 200
+    return await response.get_data(as_text=True)
 
 
 async def _add_reading(uuid: str, reading: int, body: str, status: str = ACTIVE):
@@ -114,6 +137,19 @@ async def test_published_reading_links_its_transactions(client, db_session, d2_s
     assert response.status_code == 302
     assert await _links(db_session) == {first.hash: READING, second.hash: READING}
 
+    # Список вопросов: под темой — ход подписания каждой транзакции чтения.
+    page = await _list(client)
+    row = page[page.index("Купить сервер для ноды") :]
+    row = row[: row.index("</tr>")]  # строка вопроса №2 целиком
+    assert f'/sign_tools/{first.hash}" class="tname">tx 1</a>' in row
+    assert "1 / 1" in row and "Готова к отправке" in row
+    assert f'/sign_tools/{second.hash}" class="tname">tx 2</a>' in row
+    assert "0 / 1" in row and "Сбор подписей" in row
+    ready = await _list(client, {"status": "ready", "status_changed": "1"})
+    assert "Купить сервер для ноды" in ready and "/sign_tools/" + first.hash in ready
+    # Вопрос без готовых транзакций в фильтр не попадает.
+    assert "Обновить сайт фонда" not in ready
+
     # Правка опубликованного чтения: вторая ссылка ушла из текста — отвязали, первую не трогали.
     response = await _save(client, d2_stand, f"<p>/sign_tools/{first.hash}</p>", ACTIVE)
     assert response.status_code == 302
@@ -123,3 +159,5 @@ async def test_published_reading_links_its_transactions(client, db_session, d2_s
     response = await _save(client, d2_stand, "<p>Исполнено</p>", DONE)
     assert response.status_code == 302
     assert await _links(db_session) == {first.hash: READING, second.hash: None}
+    closed = await _list(client, {"status": DONE, "status_changed": "1"})
+    assert "Купить сервер для ноды" in closed and "/sign_tools/" not in closed
