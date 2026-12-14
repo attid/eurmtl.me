@@ -11,7 +11,7 @@ from stellar_sdk import Keypair, Network, Server, TransactionEnvelope
 from db.sql_models import Signatures, Signers, Transactions
 from other.web_tools import http_session_manager
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.core]
 
 live_only = pytest.mark.skipif(
     not os.getenv("RUN_LIVE_TESTS"), reason="Horizon read only"

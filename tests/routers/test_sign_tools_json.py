@@ -4,6 +4,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+pytestmark = pytest.mark.core
+
 XDR = "AAAAAGL8HQvQkbK2HA3W8VtrnWejk5MGiHRT52w77DhEUv%2FfAAAAZAAAB4sAAABaAAAAAQAAAAAAAAAAAAAAAQAAAAAAAAABAAAAAE9wdGlvbgAAAAAAAAABAAAAAAAAAAI="
 
 

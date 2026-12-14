@@ -23,6 +23,8 @@ from tests.routers.test_d2_workspace import (
     _user_org_names_mock,
 )
 
+pytestmark = pytest.mark.core
+
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 PNG_BYTES = PNG_MAGIC + b"fake png body"
 

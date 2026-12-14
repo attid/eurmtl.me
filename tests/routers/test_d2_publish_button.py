@@ -10,6 +10,8 @@ import pytest
 from other.grist_tools import MTLGrist, grist_manager
 from routers.decision import _d2_invalidate_cache
 
+pytestmark = pytest.mark.core
+
 SECRETARY = {"id": 1837984392, "username": "itolstov"}
 GORA_SIGNER = {"id": 24680, "username": "goramember"}
 PFM2_R1 = "aaaabbbbccccddddeeeeffff00005555"  # PFM вопрос 2, чтение 1, #active, .../102

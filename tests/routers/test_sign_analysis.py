@@ -8,7 +8,7 @@ from db.sql_models import Transactions
 from other.web_tools import http_session_manager
 from services.stellar_client import main_fund_address
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.core]
 
 
 @pytest_asyncio.fixture

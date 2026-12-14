@@ -5,6 +5,8 @@ from services.transaction_service import TransactionService
 from db.sql_models import Transactions, Signers, Signatures, Alerts
 from stellar_sdk.exceptions import BadSignatureError
 
+pytestmark = pytest.mark.core
+
 
 @pytest.fixture
 def mock_session():

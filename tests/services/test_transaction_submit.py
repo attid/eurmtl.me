@@ -27,6 +27,8 @@ from services.transaction_submit import (
     submit_transaction,
 )
 
+pytestmark = pytest.mark.core
+
 TX_HASH = "ab" * 32
 FAST = SubmitTimeouts(post=0.2, status=0.2)
 # Задержка двойника дольше FAST.post: Horizon «молчит», клиент уходит по таймауту.
