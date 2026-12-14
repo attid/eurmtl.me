@@ -24,7 +24,6 @@ import routers.web_editor
 import routers.grist
 import routers.rely
 from other.config_reader import config, update_test_user
-from db.sql_models import Base
 from db.sql_pool import create_async_pool
 
 app = Quart(__name__)
@@ -101,15 +100,18 @@ sentry_sdk.init(
 
 @app.route("/updatedb")
 async def update_db():
-    # Base.metadata.drop_all(engine, tables=[Signatures])
-    # DROP TABLE ` t_signatures `
-    # session.execute('DROP TABLE t_signatures')
-    # session.execute('DROP TABLE t_transactions')
-    # session.execute('DROP TABLE t_signers')
-    # session.commit()
-    async with app.db_engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    from db.schema import ensure_schema
+
+    await ensure_schema(app.db_engine)
     return "OK"
+
+
+@app.before_serving
+async def ensure_db_schema():
+    """create_all и правки существующих таблиц (db/schema.py) — при каждом старте."""
+    from db.schema import ensure_schema
+
+    await ensure_schema(app.db_engine)
 
 
 @app.before_request

@@ -212,6 +212,32 @@ def _is_published(row: dict | None) -> bool:
     return _web()._row_is_published(row)
 
 
+def reading_is_open(status: str) -> bool:
+    """Открытое чтение: статус содержит #active или #control."""
+    return any(mark in (status or "") for mark in ("#active", "#control"))
+
+
+async def _link_transactions(row_uuid: str, status: str, body: str) -> None:
+    """Привязка транзакций чтения (t_transactions.d2_uuid) по ссылкам sign_tools
+    в BODY. Только для открытых чтений; закрытые не трогаем. Сбой привязки
+    не мешает публикации — в лог."""
+    if not row_uuid or not reading_is_open(status):
+        return
+    from quart import current_app
+
+    from services.transaction_service import TransactionService
+
+    try:
+        async with current_app.db_pool() as db_session:
+            linked = await TransactionService(db_session).link_reading_transactions(
+                row_uuid, body
+            )
+    except Exception as e:
+        logger.error(f"D2: привязка транзакций чтения {row_uuid} не удалась: {e}")
+    else:
+        logger.info(f"D2: транзакции чтения {row_uuid}: привязано {len(linked)}")
+
+
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -595,6 +621,7 @@ async def publish_reading(row: dict, question: dict, actor: Actor) -> PublishRes
                 },
             )
             web._d2_invalidate_cache()
+            await _link_transactions(row_uuid, status, body)
             return PublishResult(int(old_message_id), old_link, True, None, False)
 
     message_id, new_link = await _send_post(
@@ -629,6 +656,7 @@ async def publish_reading(row: dict, question: dict, actor: Actor) -> PublishRes
             question, question_data, reading=reading, new_link=new_link
         )
         await _sync_question_reading(question, reading)
+    await _link_transactions(row_uuid, status, body)
     return PublishResult(
         message_id, new_link, was_published, previous, previous_post_updated
     )
@@ -712,6 +740,7 @@ async def save_reading(
             username=row.get("CREATED_BY") or "",
             message_id=web._row_telegram_link(row).rsplit("/", 1)[-1],
         )
+        await _link_transactions(row.get("UUID") or "", status, body)
     return SaveResult(changed, telegram_updated)
 
 
