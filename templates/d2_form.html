@@ -2,6 +2,7 @@
 {% block head_scripts %}
 <script src="/static/js/quill2/quill.js"></script>
 <link rel="stylesheet" href="/static/css/quill2.snow.css">
+<link rel="stylesheet" href="/static/css/d2.css?20261214">
 <style>
     /* Кастомные кнопки тулбара: спойлер и сворачиваемая цитата (текстовые).
        Цвет — как у SVG-иконок Quill (#444, hover #06c), чтобы в тёмной и
@@ -72,11 +73,12 @@
 {% block content %}
 
 {% set disable_fields = user_weight < 1 %}
+{% set is_new = True %}
+{% set row_uuid = "" %}
 <div>
     {% include 'd2_header_buttons.html' %}
     <div class="mb-1 d-flex align-items-center gap-2">
         <a href="/d2/fragment/edit?status=active">← К списку вопросов</a>
-        {% include 'd2_tx_modal.html' %}
     </div>
     <h2 class="page-title">Новый вопрос</h2>
     {% if template_title %}
@@ -85,103 +87,9 @@
 </div>
 
 <div class="container-xl">
-    <form action="/d2/add" method="post">
-        <div class="row">
-            <div class="col-12 mb-3">
-                <label for="short_subject" class="form-label">Тема (В реестр)</label>
-                <input type="text" id="short_subject" name="short_subject" class="form-control" required
-                       value="{{ short_subject }}" {% if disable_fields %}disabled{% endif %}>
-            </div>
-
-            <div class="col-10 mb-3">
-                <label for="question_number" class="form-label">Номер вопроса</label>
-                <input type="text" id="question_number" name="question_number" class="form-control" required
-                       value="{{ question_number }}" {% if disable_fields %}disabled{% endif %}>
-            </div>
-            <div class="col-2 mb-3 d-flex align-items-end">
-                <button type="button" id="loadsDecisionNum" class="btn btn-outline-primary"
-                        {% if disable_fields %}disabled{% endif %}>
-                    🔍
-                </button>
-            </div>
-
-            <div class="col-12 mb-3">
-                <label for="status" class="form-label">Статус вопроса</label>
-                <select id="status" name="status" class="form-select" {% if disable_fields %}disabled{% endif %}>
-                    <option value="" disabled>Выберите статус</option>
-                    {% for value, selected in statuses %}
-                    <option value="{{ value }}" {{ selected }}>{{ value }}</option>
-                    {% endfor %}
-                </select>
-            </div>
-
-            <div class="col-12 mb-3">
-                {# Хештеги — в конец строки статуса поста после тега чтения; хранятся
-                   в D2_QUESTION_DATA.TAGS. Подсказки — теги вопросов этого
-                   воркспейса (d2-tags план, решение владельца 2026-11-28). #}
-                <label for="tags" class="form-label">Хештеги
-                    <span class="text-secondary fw-normal">(через пробел, добавляются в строку статуса в посте)</span>
-                </label>
-                <input type="text" id="tags" name="tags" class="form-control" list="d2-tag-hints"
-                       value="{{ tags }}" autocomplete="off" placeholder="#technical"
-                       {% if disable_fields %}disabled{% endif %}>
-                <datalist id="d2-tag-hints">
-                    {% for tag in tag_hints %}<option value="{{ tag }}"></option>{% endfor %}
-                </datalist>
-            </div>
-
-            <div class="card col-12 mb-3 h-auto overflow-hidden">
-                <div class="card-body">
-                    <input type="hidden" name="inquiry" id="inquiry">
-                    <div>
-                        <h5 class="card-title">Вопрос (Идет в канал 1:1 как написано ниже)</h5>
-                    </div>
-                    <div id="editor-container" {% if disable_fields %}data-disabled="true"{% endif %}>
-                        {{ inquiry|safe }}
-                    </div>
-                </div>
-            </div>
-
-            <div class="col-12 mb-3">
-                {% if readings_total > 0 %}
-                <label class="form-label">Чтение</label>
-                {% for n in range(1, readings_total + 1) %}
-                <div class="form-check">
-                    <input type="radio" id="reading{{ n }}" name="reading" value="{{ n }}"
-                           class="form-check-input" {{ 'checked' if reading == n else '' }}>
-                    <label for="reading{{ n }}" class="form-check-label">
-                        {{ 'Первое чтение' if n == 1 else ('Второе чтение' if n == 2 else 'Третье чтение') }}
-                    </label>
-                </div>
-                {% endfor %}
-                {% else %}
-                {# У орги нет чтений (readings=0): поле не показываем, всегда 1. #}
-                <input type="hidden" name="reading" value="1">
-                {% endif %}
-            </div>
-
-            <div class="col-12 mb-3">
-                <div class="form-check">
-                    <input type="checkbox" id="as_draft" name="as_draft" class="form-check-input">
-                    <label for="as_draft" class="form-check-label">Сохранить как черновик</label>
-                </div>
-            </div>
-
-            <div class="col-12">
-                {# Предпросмотр: пост как он уйдёт в Telegram (шапка, подвал),
-                   POST /d2/preview — та же сборка, что публикация. #}
-                <div class="d-flex gap-2">
-                    <button type="button" class="btn btn-outline-primary" data-d2-preview
-                            {% if disable_fields %}disabled{% endif %}>
-                        Предпросмотр<i class="ti ti-eye ms-2"></i>
-                    </button>
-                    <button type="submit" class="btn btn-primary flex-fill" {% if disable_fields %}disabled{% endif %}>
-                        Опубликовать<i class="ti ti-send ms-2"></i>
-                    </button>
-                </div>
-            </div>
-        </div>
-    </form>
+    {# Модалка #txModal без своей кнопки: кнопку рисует карточка «Текст вопроса». #}
+    {% include 'd2_tx_modal_buttonless.html' %}
+    {% include '_d2_question_form.html' %}
     {% include 'd2_preview_modal.html' %}
 </div>
 {% endblock %}

@@ -1,0 +1,205 @@
+{# Форма вопроса — общая для нового вопроса (is_new) и редактора чтения.
+   Слева тема и текст, справа параметры; у редактора ещё транзакции и публикация.
+   Скрипты — внизу частичного шаблона: индикатор несохранённых изменений и
+   переключатель «сохранить новое чтение как черновик». #}
+{% from '_d2_tx_card.html' import tx_card %}
+    <form action="{{ '/d2/add' if is_new else '' }}" method="post" id="d2-question-form">
+        <div class="d2-editor-layout">
+            <div class="d2-editor-main">
+                <div class="card mb-3">
+                    <div class="card-body py-2">
+                        <label for="short_subject" class="form-label text-secondary small mb-1">Тема в реестре</label>
+                        <input type="text" id="short_subject" name="short_subject" class="form-control" required
+                               value="{{ short_subject }}" {% if disable_fields %}disabled{% endif %}>
+                        {% if is_new %}
+                        <div class="d-flex gap-2 mt-2 align-items-end">
+                            <div class="flex-grow-1">
+                                <label for="question_number" class="form-label text-secondary small mb-1">Номер вопроса</label>
+                                <input type="text" id="question_number" name="question_number" class="form-control" required
+                                       value="{{ question_number }}" {% if disable_fields %}disabled{% endif %}>
+                            </div>
+                            <button type="button" id="loadsDecisionNum" class="btn" title="Найти свободный номер"
+                                    {% if disable_fields %}disabled{% endif %}>🔍</button>
+                        </div>
+                        {% endif %}
+                    </div>
+                </div>
+                <div class="card mb-3">
+                    <div class="card-header d-flex align-items-center gap-2">
+                        <h3 class="card-title mb-0">Текст вопроса</h3>
+                        <span class="text-secondary small">(идёт в канал 1:1 как написано ниже)</span>
+                        <button type="button" class="btn btn-sm ms-auto" data-bs-toggle="modal" data-bs-target="#txModal">
+                            <i class="ti ti-plus me-1"></i>Создать транзакцию
+                        </button>
+                    </div>
+                    <div class="card-body">
+                        <input type="hidden" name="inquiry" id="inquiry">
+                        <div class="d2-editor-wrap">
+                            <div id="editor-container" {% if disable_fields %}data-disabled="true"{% endif %}>
+                                {{ inquiry|safe }}
+                            </div>
+                        </div>
+                    </div>
+                    <div class="card-footer d-flex flex-wrap align-items-center gap-2">
+                        {# Предпросмотр: пост как он уйдёт в Telegram (шапка, подвал),
+                           POST /d2/preview — та же сборка, что публикация. #}
+                        <button type="button" class="btn" data-d2-preview="{{ '' if is_new else row_uuid }}" {% if disable_fields %}disabled{% endif %}>
+                            <i class="ti ti-eye me-2"></i>Предпросмотр
+                        </button>
+                        {% if is_new %}
+                        <button type="submit" class="btn btn-primary" {% if disable_fields %}disabled{% endif %}>
+                            Опубликовать<i class="ti ti-send ms-2"></i>
+                        </button>
+                        {% elif is_draft %}
+                        <button type="submit" class="btn btn-primary" {% if disable_fields %}disabled{% endif %}>
+                            Сохранить черновик<i class="ti ti-device-floppy ms-2"></i>
+                        </button>
+                        {% else %}
+                        <button type="submit" class="btn btn-primary" {% if disable_fields %}disabled{% endif %}>
+                            Сохранить и обновить в Telegram<i class="ti ti-brand-telegram ms-2"></i>
+                        </button>
+                        {% endif %}
+                        <span class="text-warning small ms-auto" id="d2-unsaved" hidden>● Есть несохранённые изменения</span>
+                    </div>
+                </div>
+            </div>
+
+            <aside class="d2-editor-side">
+                <div class="card mb-3">
+                    <div class="card-body">
+                        <h3 class="card-title">Параметры</h3>
+                        <label for="status" class="form-label">Статус вопроса</label>
+                        <select id="status" name="status" class="form-select" {% if disable_fields %}disabled{% endif %}>
+                            <option value="" disabled>Выберите статус</option>
+                            {% for value, selected in statuses %}
+                            <option value="{{ value }}" {{ selected }}>{{ value }}</option>
+                            {% endfor %}
+                        </select>
+                        {# Хештеги — в конец строки статуса поста после тега чтения; хранятся
+                           в D2_QUESTION_DATA.TAGS. Подсказки — теги вопросов этого
+                           воркспейса (d2-tags план, решение владельца 2026-11-28). #}
+                        <label for="tags" class="form-label mt-3">Хештеги <span class="text-secondary fw-normal small">(через пробел, идут в строку статуса в посте)</span></label>
+                        <input type="text" id="tags" name="tags" class="form-control" list="d2-tag-hints"
+                               value="{{ tags }}" autocomplete="off" placeholder="#technical"
+                               {% if disable_fields %}disabled{% endif %}>
+                        <datalist id="d2-tag-hints">
+                            {% for tag in tag_hints %}<option value="{{ tag }}"></option>{% endfor %}
+                        </datalist>
+                        {% if readings_total > 0 %}
+                        <div class="mt-3">
+                            <div class="form-label mb-1">Чтение</div>
+                            {% for n in range(1, readings_total + 1) %}
+                            <div class="form-check">
+                                <input type="radio" id="reading{{ n }}" name="reading" value="{{ n }}"
+                                       class="form-check-input" {{ 'checked' if reading == n else '' }}
+                                       {% if disable_fields or (not is_new and links_url[n - 1]) %}disabled{% endif %}>
+                                <label for="reading{{ n }}" class="form-check-label">
+                                    {{ 'Первое чтение' if n == 1 else ('Второе чтение' if n == 2 else 'Третье чтение') }}
+                                    {% if not is_new and links_url[n - 1] %}<span class="text-secondary">— уже есть</span>{% endif %}
+                                </label>
+                            </div>
+                            {% endfor %}
+                            {% if is_new %}
+                            <div class="form-check">
+                                <input type="checkbox" id="as_draft" name="as_draft" class="form-check-input">
+                                <label for="as_draft" class="form-check-label">Сохранить как черновик</label>
+                            </div>
+                            {% else %}
+                            {# Черновик-чтение: только когда выбрано ДРУГОЕ чтение (смена);
+                               сервер применяет лишь при реальной смене. #}
+                            <div class="form-check" id="d2-as-draft-row" style="display:none">
+                                <input type="checkbox" id="as_draft" name="as_draft" class="form-check-input" {% if disable_fields %}disabled{% endif %}>
+                                <label for="as_draft" class="form-check-label">
+                                    Сохранить новое чтение как черновик
+                                    <span class="text-secondary">(без публикации, прошлый статус не меняется)</span>
+                                </label>
+                            </div>
+                            {% endif %}
+                        </div>
+                        {% else %}
+                        {# У орги нет чтений (readings=0): поле не показываем, всегда 1. #}
+                        <input type="hidden" name="reading" value="{{ reading if reading > 0 else 1 }}">
+                        {% endif %}
+                        {% if not is_new %}
+                        <div class="text-secondary small mt-3">
+                            В Telegram:
+                            {% if post %}<a href="{{ post }}" target="_blank" rel="noopener">Пост №{{ post.rsplit('/', 1)[-1] }} ↗</a>{% else %}—{% endif %}
+                        </div>
+                        {% endif %}
+                    </div>
+                </div>
+
+                {% if not is_new %}
+
+                {# Транзакции чтения — справочно, в пост не входит (макет редактора, тред D2). #}
+                {% set sent = transactions | selectattr('state', 'equalto', 2) | list | length %}
+                <div class="card mb-3">
+                    <div class="card-header d-flex align-items-center">
+                        <h3 class="card-title mb-0">Транзакции</h3>
+                        <span class="badge {{ 'bg-success-lt' if transactions and sent == transactions | length else 'bg-secondary-lt' }} ms-auto">{{ sent }} / {{ transactions | length }}</span>
+                    </div>
+                    <div class="card-body">
+                        {% if transactions_note %}<div class="text-secondary small mb-2">{{ transactions_note }}</div>{% endif %}
+                        {% if transactions %}
+                        <div class="txgroup">{% for t in transactions %}{{ tx_card(t) }}{% endfor %}</div>
+                        {% else %}
+                        <div class="text-secondary small">В тексте чтения нет ссылок на Sign Tools.</div>
+                        {% endif %}
+                    </div>
+                </div>
+
+                <div class="card mb-3">
+                    <div class="card-body">
+                        <h3 class="card-title">Публикация</h3>
+                        {% if is_draft %}
+                        <div class="text-secondary small mb-2">Черновик — в Telegram не публиковался.</div>
+                        {% if can_publish %}
+                        <button type="submit" form="d2-publish" class="btn btn-primary w-100">Опубликовать<i class="ti ti-send ms-2"></i></button>
+                        {% endif %}
+                        {% else %}
+                        <div class="text-success small mb-2"><i class="ti ti-check me-1"></i>Опубликовано{% if post %} · <a href="{{ post }}" target="_blank" rel="noopener">пост №{{ post.rsplit('/', 1)[-1] }}</a>{% endif %}</div>
+                        {% if can_republish %}
+                        <button type="submit" form="d2-publish" class="btn w-100">Обновить в Telegram<i class="ti ti-refresh ms-2"></i></button>
+                        {% endif %}
+                        {% endif %}
+                    </div>
+                </div>
+                {% endif %}
+            </aside>
+        </div>
+    </form>
+<script>
+    // Чекбокс «черновик» виден только при выбранном ДРУГОМ чтении (смена) — только в редакторе.
+    (function () {
+        var form = document.getElementById('editor-container');
+        if (!form) return;
+        form = form.closest('form');
+        if (!form) return;
+        var draftRow = document.getElementById('d2-as-draft-row');
+        if (!draftRow) return;
+        function toggleDraftRow() {
+            var checked = form.querySelector('input[name="reading"]:checked');
+            var isChange = checked && checked.value !== '{{ reading }}';
+            draftRow.style.display = isChange ? '' : 'none';
+            if (!isChange) {
+                var box = document.getElementById('as_draft');
+                if (box) box.checked = false;
+            }
+        }
+        form.querySelectorAll('input[name="reading"]').forEach(function (radio) {
+            radio.addEventListener('change', toggleDraftRow);
+        });
+        toggleDraftRow();
+    })();
+    // «Есть несохранённые изменения»: любое изменение полей или текста до сохранения.
+    (function () {
+        var form = document.getElementById('d2-question-form');
+        var mark = document.getElementById('d2-unsaved');
+        if (!form || !mark) return;
+        var show = function () { mark.hidden = false; };
+        form.addEventListener('input', show);
+        form.addEventListener('change', show);
+        form.addEventListener('submit', function () { mark.hidden = true; });
+        if (window.d2Quill) window.d2Quill.on('text-change', show);
+    })();
+</script>

@@ -63,8 +63,8 @@ async def test_copy_renders_form_with_readings_and_workspace(client):
     assert "Принять отчёт казначея (копия)" in body
     assert "Копия вопроса №1" in body
     # PFM: readings=3 → три радио «Чтение», reading=1 предвыбран.
-    assert body.count('name="reading"') == 3
-    assert "checked" in body.split('name="reading"')[1][:120]
+    assert body.count('name="reading" value=') == 3  # радио, без скрипта формы
+    assert "checked" in body.split('name="reading" value=')[1][:120]
     # Следующий номер per-org: в сиде PFM — №1 → копия получает №2.
     assert 'value="2"' in body
     # Workspace-шапка отрендерилась (org_names не undefined).

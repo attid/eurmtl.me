@@ -335,9 +335,9 @@ async def test_forms_have_preview_button_and_modal(client, d2_stand):
 
     form_html = await _get(client, "/d2/fragment/form")
     # Кнопка одна (селектор в JS не в счёт), без uuid — новый вопрос.
-    assert form_html.count('class="btn btn-outline-primary" data-d2-preview') == 1
-    assert 'data-d2-preview="' not in form_html
-    button_at = form_html.index('class="btn btn-outline-primary" data-d2-preview')
+    assert form_html.count('class="btn" data-d2-preview=') == 1
+    assert 'data-d2-preview=""' in form_html  # без uuid — новый вопрос
+    button_at = form_html.index('class="btn" data-d2-preview=""')
     # Кнопка внутри формы вопроса (</form> после неё): body возьмётся из редактора.
     assert (
         form_html.index('<form action="/d2/add"')
