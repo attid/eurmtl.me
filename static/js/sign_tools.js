@@ -34,6 +34,16 @@
         return link;
     }
 
+    // У memo типа hash и return значение — бинарные 32 байта: показываем hex, а не «текст» из них.
+    function memoText(memo) {
+        const value = memo?.value;
+        if (value == null) return '—';
+        if (memo.type === 'text' || memo.type === 'id') {
+            return typeof value === 'string' ? value : new TextDecoder().decode(value);
+        }
+        return Array.from(value, b => b.toString(16).padStart(2, '0')).join('');
+    }
+
     function field(label, value) {
         const group = node('div', '');
         const dd = node('dd', '');
@@ -45,7 +55,7 @@
     function renderMeta() {
         byId('transaction-meta').replaceChildren();
         field('Source', account(tx.source));
-        field('Memo', tx.memo.value?.toString() || '—');
+        field('Memo', memoText(tx.memo));
         field('Sequence', tx.sequence);
         field('Fee', tx.fee + ' stroops');
         const until = Number(tx.timeBounds?.maxTime);
