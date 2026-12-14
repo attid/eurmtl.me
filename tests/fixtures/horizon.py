@@ -1,5 +1,5 @@
 """
-Fixtures for Stellar Horizon mock server.
+Fixtures for the local Stellar Horizon test server (emulator on 127.0.0.1).
 """
 
 import asyncio
@@ -41,8 +41,8 @@ def horizon_server_config():
     return {"host": "localhost", "port": port, "url": f"http://localhost:{port}"}
 
 
-class HorizonMockState:
-    """State manager for mock Horizon server."""
+class HorizonTestServerState:
+    """State of the local Horizon test server."""
 
     def __init__(self):
         self.requests = []
@@ -71,7 +71,7 @@ class HorizonMockState:
         }
 
     def set_account(self, account_id: str, balances=None, sequence="123456789"):
-        """Configure mock account data."""
+        """Configure account data served by the test server."""
         self.not_found_accounts.discard(account_id)
         self.accounts[account_id] = {
             "id": account_id,
@@ -91,17 +91,17 @@ class HorizonMockState:
 
 
 @pytest_asyncio.fixture
-async def mock_horizon(horizon_server_config):
+async def horizon_test_server(horizon_server_config):
     """
-    Starts a local mock Stellar Horizon server.
+    Starts a local Horizon test server: real client code talks to it over 127.0.0.1.
 
     Usage:
-        async def test_something(mock_horizon):
-            mock_horizon.set_account("GABC...", balances=[...])
+        async def test_something(horizon_test_server):
+            horizon_test_server.set_account("GABC...", balances=[...])
             # ... test code ...
     """
     routes = web.RouteTableDef()
-    state = HorizonMockState()
+    state = HorizonTestServerState()
 
     # Default funded account for tests
     state.set_account(TEST_FUNDED_ACCOUNT)
@@ -126,7 +126,7 @@ async def mock_horizon(horizon_server_config):
         if account_id in state.accounts:
             return web.json_response(state.accounts[account_id])
 
-        # Return default mock for unknown accounts to avoid breaking tests that expect success
+        # Default reply for unknown accounts so tests that expect success keep working
         return web.json_response(
             {
                 "id": account_id,

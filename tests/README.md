@@ -31,7 +31,7 @@ tests/
 │   ├── __init__.py       # Экспорт фикстур
 │   ├── constants.py      # Константы для тестов
 │   ├── app.py            # Фикстуры Quart приложения
-│   └── horizon.py        # Mock Stellar Horizon сервера
+│   └── horizon.py        # Локальный эмулятор Stellar Horizon (127.0.0.1)
 ├── routers/              # Тесты роутов (endpoints)
 │   ├── test_index.py
 │   ├── test_sign_tools.py
@@ -84,12 +84,12 @@ async def test_endpoint(client):
     assert response.status_code == 200
 ```
 
-#### `mock_horizon` - mock Stellar Horizon сервера
+#### `horizon_test_server` - локальный эмулятор Stellar Horizon (веб-сервер на 127.0.0.1)
 ```python
 @pytest.mark.asyncio
-async def test_with_horizon(mock_horizon, horizon_server_config):
-    # Настройка mock аккаунта
-    mock_horizon.set_account(
+async def test_with_horizon(horizon_test_server, horizon_server_config):
+    # Настройка тестового аккаунта
+    horizon_test_server.set_account(
         "GABC...",
         balances=[{"asset_type": "native", "balance": "100.0"}]
     )

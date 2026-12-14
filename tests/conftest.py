@@ -5,7 +5,7 @@ This file imports all fixtures from the fixtures package.
 For better organization, fixtures are split into separate modules:
 - fixtures/constants.py: Test constants
 - fixtures/app.py: Quart application fixtures
-- fixtures/horizon.py: Stellar Horizon mock server
+- fixtures/horizon.py: local Horizon test server (emulator on 127.0.0.1)
 - fixtures/database.py: SQLite in-memory database fixtures
 - fixtures/d2_stand.py: Grist double of the D2 dev stand over real HTTP
 
@@ -25,8 +25,8 @@ from tests.fixtures.database import (
 )
 from tests.fixtures.horizon import (
     horizon_server_config,
-    mock_horizon,
-    HorizonMockState,
+    horizon_test_server,
+    HorizonTestServerState,
     get_free_port,
 )
 from tests.fixtures.d2_stand import D2Stand, d2_stand
@@ -43,8 +43,8 @@ __all__ = [
     "seed_signatures",
     "seed_alerts",
     "horizon_server_config",
-    "mock_horizon",
-    "HorizonMockState",
+    "horizon_test_server",
+    "HorizonTestServerState",
     "get_free_port",
     "D2Stand",
     "d2_stand",
