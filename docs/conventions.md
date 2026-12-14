@@ -98,6 +98,19 @@ Execution plan trigger:
 - Local legacy cleanup is expected when it is cheap and directly adjacent to the change.
 - Avoid broad cleanup in unrelated files; migrate incrementally by touch.
 
+## Schema Changes (решение владельца 2026-12-13)
+
+- Схему при старте контейнера (и в `/updatedb`) приводит в порядок
+  `db/schema.py::ensure_schema`: `create_all` создаёт только отсутствующие
+  таблицы и не меняет существующие, поэтому колонки и индексы в старых таблицах
+  добавляются датированными правками из `PATCHES`.
+- Новая правка — в конец `PATCHES`, своей транзакцией, с проверкой «уже применено»
+  по рефлексии БД (не по тексту ошибки драйвера); ошибка правки логируется и не
+  прерывает старт — повторный старт повторит попытку. Правки старше месяца считаются
+  применёнными на сервере и вырезаются; при сомнении — спросить оператора.
+- Колонка в `db/sql_models.py` и правка описывают одно и то же: индекс правка берёт
+  из метаданных модели по имени, тип колонки компилируется под диалект движка.
+
 ## Web/UI Conventions
 
 - Preserve current template patterns and structure unless migration is explicitly requested.

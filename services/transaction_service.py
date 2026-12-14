@@ -1,11 +1,12 @@
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional, List, Dict, Any, Tuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 
 from stellar_sdk import DecoratedSignature, Keypair, Network, TransactionEnvelope
 from stellar_sdk.exceptions import BadSignatureError
@@ -25,6 +26,9 @@ from services.stellar_client import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Ссылка на Sign Tools в тексте чтения: полный хеш или 32-символьный uuid транзакции.
+SIGN_TOOLS_LINK = re.compile(r"sign_tools/([0-9a-f]{64}|[0-9a-f]{32})", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -123,6 +127,42 @@ class TransactionService:
             return await self.repo.get_by_hash(tr_hash)
         else:
             return await self.repo.get_by_uuid(tr_hash)
+
+    async def link_reading_transactions(self, reading_uuid: str, body: str) -> set[str]:
+        """Привязывает транзакции к чтению D2 по ссылкам sign_tools в его тексте.
+
+        Новые ссылки привязываются (в том числе перевязываются с прошлого чтения),
+        пропавшие из текста отвязываются, остальные не трогаются.
+        """
+        keys = set(SIGN_TOOLS_LINK.findall(body or ""))
+        rows = (
+            await self.session.execute(
+                select(Transactions.hash).where(
+                    or_(Transactions.hash.in_(keys), Transactions.uuid.in_(keys))
+                )
+            )
+            if keys
+            else []
+        )
+        hashes = {row.hash for row in rows}
+        gone = update(Transactions).where(Transactions.d2_uuid == reading_uuid)
+        if hashes:
+            gone = gone.where(Transactions.hash.not_in(hashes))
+        await self.session.execute(gone.values(d2_uuid=None))
+        if hashes:
+            await self.session.execute(
+                update(Transactions)
+                .where(Transactions.hash.in_(hashes))
+                .where(
+                    or_(
+                        Transactions.d2_uuid.is_(None),
+                        Transactions.d2_uuid != reading_uuid,
+                    )
+                )
+                .values(d2_uuid=reading_uuid)
+            )
+        await self.session.commit()
+        return hashes
 
     async def my_signer_keys(self, user_id: int) -> set[str]:
         """Публичные ключи пользователя: t_signers по tg_id и EURMTL_users по telegram_id."""

@@ -54,6 +54,9 @@ class Transactions(Base):
     stellar_sequence = Column("stellar_sequence", BigInteger(), nullable=True)
     source_account = Column("source_account", String(56), nullable=True)
     owner_id = Column("owner_id", BigInteger(), nullable=True)
+    # Привязка к чтению D2 (UUID строки QUESTION_DATA); колонка добавляется
+    # правкой схемы db/schema.py::add_d2_uuid, не через create_all.
+    d2_uuid = Column("d2_uuid", String(32), nullable=True, index=True)
 
 
 class TransactionAnalysis(Base):
