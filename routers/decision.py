@@ -1162,6 +1162,10 @@ async def cmd_d2_preview():
     if not same_reading and not 1 <= reading <= (max_reading or 1):
         return f"Чтение должно быть от 1 до {max_reading or 1}.", 400
 
+    # Автоматические пометки после ссылок на Sign Tools — как уйдут при сохранении.
+    from services.d2_marks import apply_marks
+
+    inquiry = await apply_marks(inquiry)
     html = _d2_post_html(
         status,
         inquiry,

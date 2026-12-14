@@ -182,26 +182,61 @@ class TransactionService:
                     Transactions.description,
                     Transactions.state,
                     Transactions.json,
+                    Transactions.uuid,
                     Transactions.d2_uuid,
                 )
                 .where(Transactions.d2_uuid.in_(reading_uuids))
                 .order_by(Transactions.add_dt, Transactions.hash)
             )
         ).all()
+        result: Dict[str, list[Dict[str, Any]]] = {}
+        for status in await self._transaction_statuses(rows, user_id):
+            result.setdefault(status["d2_uuid"], []).append(status)
+        return result
+
+    async def transactions_by_keys(self, keys: list[str]) -> Dict[str, Dict[str, Any]]:
+        """Статусы транзакций по хешу или uuid — оба написания ключа указывают
+        на один статус (пометки в тексте чтения)."""
+        keys = list(dict.fromkeys(key for key in keys if key))
+        if not keys:
+            return {}
+        rows = (
+            await self.session.execute(
+                select(
+                    Transactions.hash,
+                    Transactions.description,
+                    Transactions.state,
+                    Transactions.json,
+                    Transactions.uuid,
+                ).where(or_(Transactions.hash.in_(keys), Transactions.uuid.in_(keys)))
+            )
+        ).all()
+        statuses: Dict[str, Dict[str, Any]] = {}
+        for status in await self._transaction_statuses(rows, 0):
+            statuses[status["hash"]] = status
+            if status["uuid"]:
+                statuses[status["uuid"]] = status
+        return statuses
+
+    async def _transaction_statuses(self, rows, user_id: int) -> list[Dict[str, Any]]:
+        """Вес по счетам, готовность и персональный статус для строк транзакций."""
+        rows = list(rows)
         signed = await self.repo.visible_signers_for_page([row.hash for row in rows])
         my_keys = await self.my_signer_keys(user_id)
-        result: Dict[str, list[Dict[str, Any]]] = {}
+        result = []
         for row in rows:
             accounts = _account_signers(row.json, signed.get(row.hash, set()))
-            done = row.state in (2, 3)
+            done = row.state in (2, 3, 10)
             reached = sum(
                 1
                 for _, threshold, has_votes, _ in accounts
                 if threshold == 0 or has_votes >= threshold
             )
-            result.setdefault(row.d2_uuid, []).append(
+            result.append(
                 {
                     "hash": row.hash,
+                    "uuid": getattr(row, "uuid", ""),
+                    "d2_uuid": getattr(row, "d2_uuid", None),
                     "description": row.description,
                     "state": row.state,
                     "weights": [
@@ -612,6 +647,10 @@ class TransactionService:
                             )
 
             await self.session.commit()
+        if transaction.d2_uuid:
+            from services.d2_marks import schedule_refresh
+
+            schedule_refresh(transaction.d2_uuid)
 
         return result
 

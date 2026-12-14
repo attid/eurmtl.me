@@ -212,6 +212,48 @@ def _is_published(row: dict | None) -> bool:
     return _web()._row_is_published(row)
 
 
+async def _marked(body: str) -> str:
+    """Автоматические пометки после ссылок на Sign Tools (перед постом и записью)."""
+    from services.d2_marks import apply_marks
+
+    return await apply_marks(body)
+
+
+async def refresh_post(
+    row: dict,
+    question: dict,
+    body: str,
+    *,
+    reading: int | None = None,
+    status: str | None = None,
+    tags: list[str] | None = None,
+    links_url: tuple | None = None,
+) -> bool | None:
+    """Правка поста опубликованного чтения новым текстом — та же сборка,
+    что при ручной правке; для фоновой актуализации пометок."""
+    web = _web()
+    if reading is None:
+        reading = web._readings_int(row) or 1
+    if status is None:
+        status = row.get("STATUS") or ""
+    if tags is None:
+        tags = web.tags_from_cell(row.get("TAGS"))
+    if links_url is None:
+        _questions, question_data, _ = await web._load_question_tables()
+        links_url = web._question_links(question["id"], question_data)
+    return await _edit_post(
+        question,
+        reading=reading,
+        status=status,
+        body=body,
+        tags=tags,
+        links_url=links_url,
+        uuid_url=row.get("UUID") or "",
+        username=row.get("CREATED_BY") or "",
+        message_id=web._row_telegram_link(row).rsplit("/", 1)[-1],
+    )
+
+
 async def question_backlink(reading_uuid: str | None) -> dict | None:
     """Вопрос чтения для страницы Sign Tools: организация, номер, тема, чтение,
     ссылка на пост. Только если текущий пользователь видит организацию вопроса;
@@ -493,6 +535,7 @@ async def create_question(
     questions, question_data, _ = await web._load_question_tables()
     if number is None:
         number = web._org_next_number(questions, org)
+    body = await _marked(body)
     same_numbers = {
         q["id"]
         for q in questions
@@ -609,7 +652,18 @@ async def publish_reading(row: dict, question: dict, actor: Actor) -> PublishRes
     _questions, question_data, _ = await web._load_question_tables()
     links_url = web._question_links(question["id"], question_data)
     status = row.get("STATUS") or ""
-    body = row.get("BODY") or ""
+    raw_body = row.get("BODY") or ""
+    from services.d2_marks import lock_for
+
+    async with lock_for(row_uuid):
+        # Пометки после ссылок на Sign Tools: тот же текст уходит в пост и в Grist.
+        body = await _marked(raw_body)
+        if body != raw_body:
+            await grist_manager.patch_data(
+                MTLGrist.QUESTION_DATA,
+                {"records": [{"id": row["id"], "fields": {"BODY": body}}]},
+            )
+            web._d2_invalidate_cache()
     tags = web.tags_from_cell(row.get("TAGS"))
     username = row.get("CREATED_BY") or ""
     old_link = web._row_telegram_link(row)
@@ -708,40 +762,44 @@ async def save_reading(
     reading = web._readings_int(row) or 1
     old_body = row.get("BODY") or ""
     old_title = question.get("TITLE") or ""
-    changed = [
-        name
-        for name, old, new in (
-            ("body", old_body, body),
-            ("status", row.get("STATUS") or "", status),
-            ("tags", web.tags_from_cell(row.get("TAGS")), list(tags)),
-            ("title", old_title, title),
+    from services.d2_marks import lock_for
+
+    async with lock_for(row.get("UUID") or ""):
+        body = await _marked(body)
+        changed = [
+            name
+            for name, old, new in (
+                ("body", old_body, body),
+                ("status", row.get("STATUS") or "", status),
+                ("tags", web.tags_from_cell(row.get("TAGS")), list(tags)),
+                ("title", old_title, title),
+            )
+            if old != new
+        ]
+        if "body" in changed or "title" in changed:
+            await write_log(
+                row, question, old_body=old_body, old_title=old_title, actor=actor
+            )
+        await grist_manager.patch_data(
+            MTLGrist.QUESTION_DATA,
+            {
+                "records": [
+                    {
+                        "id": row["id"],
+                        "fields": {
+                            "BODY": body,
+                            "STATUS": status,
+                            "TAGS": web.tags_cell(tags),
+                            "UPDATED_AT": utc_now_iso(),
+                        },
+                    }
+                ]
+            },
         )
-        if old != new
-    ]
-    if "body" in changed or "title" in changed:
-        await write_log(
-            row, question, old_body=old_body, old_title=old_title, actor=actor
-        )
-    await grist_manager.patch_data(
-        MTLGrist.QUESTION_DATA,
-        {
-            "records": [
-                {
-                    "id": row["id"],
-                    "fields": {
-                        "BODY": body,
-                        "STATUS": status,
-                        "TAGS": web.tags_cell(tags),
-                        "UPDATED_AT": utc_now_iso(),
-                    },
-                }
-            ]
-        },
-    )
-    web._d2_invalidate_cache()
-    if "title" in changed:
-        await _patch_question(question, {"TITLE": title})
-    await _sync_question_reading(question, reading)
+        web._d2_invalidate_cache()
+        if "title" in changed:
+            await _patch_question(question, {"TITLE": title})
+        await _sync_question_reading(question, reading)
 
     telegram_updated: bool | None = None
     if web._row_is_published(row) and not {"body", "status", "tags"} & set(changed):
@@ -755,16 +813,14 @@ async def save_reading(
         )
         _questions, question_data, _ = await web._load_question_tables()
         links_url = web._question_links(question["id"], question_data)
-        telegram_updated = await _edit_post(
+        telegram_updated = await refresh_post(
+            row,
             question,
+            body,
             reading=reading,
             status=status,
-            body=body,
             tags=tags,
             links_url=links_url,
-            uuid_url=row.get("UUID") or "",
-            username=row.get("CREATED_BY") or "",
-            message_id=web._row_telegram_link(row).rsplit("/", 1)[-1],
         )
         await _link_transactions(row.get("UUID") or "", status, body)
     return SaveResult(changed, telegram_updated)

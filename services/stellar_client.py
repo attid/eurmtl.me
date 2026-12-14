@@ -64,7 +64,8 @@ async def check_publish_state(tx_hash: str) -> tuple[int, str]:
                 repo = TransactionRepository(db_session)
                 transaction = await repo.get_by_hash(tx_hash)
                 if transaction:
-                    transaction.state = 2
+                    # 2 — исполнена, 10 — попала в цепочку, но неуспешна (Horizon: successful=false).
+                    transaction.state = 2 if data["successful"] else 10
                     if data.get("envelope_xdr"):
                         # Импорт подписей — лучшее усилие: сбой не должен скрывать «отправлено».
                         try:
@@ -76,6 +77,10 @@ async def check_publish_state(tx_hash: str) -> tuple[int, str]:
                                 f"Can`t import on-chain signatures for {tx_hash}: {e}"
                             )
                     await repo.commit()
+                    if transaction.d2_uuid:
+                        from services.d2_marks import schedule_refresh
+
+                        schedule_refresh(transaction.d2_uuid)
             if data["successful"]:
                 return 1, date
             else:
