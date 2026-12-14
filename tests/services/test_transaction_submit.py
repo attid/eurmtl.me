@@ -162,64 +162,70 @@ class TestSubmitTransaction:
     """Цепочка на двойнике Horizon: таймаут → статус по hash → повторный POST."""
 
     @pytest.mark.asyncio
-    async def test_accepted_on_first_post(self, mock_horizon, horizon_server_config):
-        mock_horizon.submit_script.append(ACCEPTED)
+    async def test_accepted_on_first_post(
+        self, horizon_test_server, horizon_server_config
+    ):
+        horizon_test_server.submit_script.append(ACCEPTED)
         envelope = signed_envelope()
-        mock_horizon.set_transaction(envelope.hash_hex())
+        horizon_test_server.set_transaction(envelope.hash_hex())
 
         result = await submit_transaction(envelope, horizon_server_config["url"], FAST)
 
         assert result.state == SENT and result.successful is True
-        assert mock_horizon.submit_calls == [envelope.to_xdr()]
+        assert horizon_test_server.submit_calls == [envelope.to_xdr()]
 
     @pytest.mark.asyncio
     async def test_timeout_then_found_in_ledger(
-        self, mock_horizon, horizon_server_config
+        self, horizon_test_server, horizon_server_config
     ):
-        mock_horizon.submit_script.append(SLOW_REPLY)
+        horizon_test_server.submit_script.append(SLOW_REPLY)
         envelope = signed_envelope()
-        mock_horizon.set_transaction(envelope.hash_hex())
+        horizon_test_server.set_transaction(envelope.hash_hex())
 
         result = await submit_transaction(envelope, horizon_server_config["url"], FAST)
 
         assert result.state == SENT and result.successful is True
-        assert len(mock_horizon.submit_calls) == 1
+        assert len(horizon_test_server.submit_calls) == 1
 
     @pytest.mark.asyncio
     async def test_timeout_then_not_in_ledger_then_resent(
-        self, mock_horizon, horizon_server_config
+        self, horizon_test_server, horizon_server_config
     ):
         # В леджере нет ни до, ни после: статус 404, тот же XDR уходит ещё раз
         # и принимается. Вторую транзакцию повторная отправка не создаёт.
-        mock_horizon.submit_script.append(SLOW_REPLY)
-        mock_horizon.submit_script.append(ACCEPTED)
+        horizon_test_server.submit_script.append(SLOW_REPLY)
+        horizon_test_server.submit_script.append(ACCEPTED)
         envelope = signed_envelope()
 
         result = await submit_transaction(envelope, horizon_server_config["url"], FAST)
 
         assert result.state == SENT and result.successful is True
-        assert mock_horizon.submit_calls == [envelope.to_xdr()] * 2
+        assert horizon_test_server.submit_calls == [envelope.to_xdr()] * 2
 
     @pytest.mark.asyncio
     async def test_timeout_then_bad_seq_on_resent_then_found_in_ledger(
-        self, mock_horizon, horizon_server_config
+        self, horizon_test_server, horizon_server_config
     ):
         # Первый POST висит, статуса ещё нет (404); к повторной отправке
         # транзакция уже в леджере — Horizon отвечает tx_bad_seq, и леджер
         # решает: это «уже отправлена», а не конфликт последовательности.
-        mock_horizon.submit_script.append(SLOW_REPLY)
-        mock_horizon.submit_script.append(BAD_SEQ)
+        horizon_test_server.submit_script.append(SLOW_REPLY)
+        horizon_test_server.submit_script.append(BAD_SEQ)
         envelope = signed_envelope()
-        mock_horizon.set_transaction(envelope.hash_hex(), visible_after_submits=2)
+        horizon_test_server.set_transaction(
+            envelope.hash_hex(), visible_after_submits=2
+        )
 
         result = await submit_transaction(envelope, horizon_server_config["url"], FAST)
 
         assert result.state == SENT and result.successful is True
-        assert len(mock_horizon.submit_calls) == 2
+        assert len(horizon_test_server.submit_calls) == 2
 
     @pytest.mark.asyncio
-    async def test_rejected_reply_is_failed(self, mock_horizon, horizon_server_config):
-        mock_horizon.submit_script.append(REJECTED)
+    async def test_rejected_reply_is_failed(
+        self, horizon_test_server, horizon_server_config
+    ):
+        horizon_test_server.submit_script.append(REJECTED)
         envelope = signed_envelope()
 
         result = await submit_transaction(envelope, horizon_server_config["url"], FAST)
@@ -227,14 +233,14 @@ class TestSubmitTransaction:
         assert result.state == FAILED
         assert result.failed_operations == [1]
         assert result.reason == "tx_failed; operation 1: op_underfunded"
-        assert len(mock_horizon.submit_calls) == 1
+        assert len(horizon_test_server.submit_calls) == 1
 
     @pytest.mark.asyncio
     async def test_two_timeouts_are_unknown_with_hash(
-        self, mock_horizon, horizon_server_config
+        self, horizon_test_server, horizon_server_config
     ):
-        mock_horizon.submit_script.append(SLOW_REPLY)
-        mock_horizon.submit_script.append(SLOW_REPLY)
+        horizon_test_server.submit_script.append(SLOW_REPLY)
+        horizon_test_server.submit_script.append(SLOW_REPLY)
         envelope = signed_envelope()
 
         result = await submit_transaction(envelope, horizon_server_config["url"], FAST)
@@ -242,7 +248,7 @@ class TestSubmitTransaction:
         assert result.state == UNKNOWN
         assert result.tx_hash == envelope.hash_hex()
         assert "twice" in result.reason
-        assert len(mock_horizon.submit_calls) == 2
+        assert len(horizon_test_server.submit_calls) == 2
 
     @pytest.mark.asyncio
     async def test_unreachable_horizon_is_failed(self):
