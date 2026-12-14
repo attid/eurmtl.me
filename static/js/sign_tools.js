@@ -66,7 +66,33 @@
         }
     }
 
-    function operationValue(op) {
+    function dataName(index) {
+        // op.name из бандла обрезан до ASCII (старший бит потерян): берём байты XDR и декодируем UTF-8.
+        try {
+            const env = tx.toEnvelope();
+            const ops = env.v1 ? env.v1().tx().operations() : env.feeBump().tx().innerTx().v1().tx().operations();
+            return new TextDecoder().decode(ops[index].body().manageDataOp().dataName());
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function dataValue(op) {
+        return op.value == null ? null : new TextDecoder().decode(op.value);
+    }
+
+    // Копия операции для JSON: имя и значение manageData — строки UTF-8 вместо
+    // обрезанного до ASCII op.name и массива байтов Buffer.
+    function plainOperation(op, index) {
+        const copy = { ...op };
+        if (op.type === 'manageData') {
+            copy.name = (index == null ? null : dataName(index)) ?? op.name;
+            copy.value = dataValue(op);
+        }
+        return copy;
+    }
+
+    function operationValue(op, index) {
         const value = node('div', '', 'op-value');
         switch (op.type) {
             case 'payment':
@@ -77,15 +103,17 @@
                 if (op.line.issuer) value.append(' · ', account(op.line.issuer));
                 value.append(' · limit ' + op.limit);
                 break;
-            case 'manageData':
-                value.append(op.name + ' = ' + (op.value == null ? 'Удалить' : op.value.toString()));
-                if (/^ipfshash(-|$)/.test(op.name) && op.value) {
+            case 'manageData': {
+                const name = (index == null ? null : dataName(index)) ?? op.name;
+                value.append(name + ' = ' + (op.value == null ? 'Удалить' : dataValue(op)));
+                if (/^ipfshash(-|$)/.test(name) && op.value) {
                     const link = node('a', 'IPFS ↗');
-                    const cid = op.value.toString().replace(/^ipfs:\/\//, '').split('/')[0];
+                    const cid = dataValue(op).replace(/^ipfs:\/\//, '').split('/')[0];
                     link.href = '/ipfs/' + encodeURIComponent(cid);
                     value.append(' · ', link);
                 }
                 break;
+            }
             case 'manageSellOffer':
             case 'createPassiveSellOffer':
             case 'manageBuyOffer':
@@ -97,7 +125,7 @@
                 }
                 break;
             default:
-                value.append(node('pre', JSON.stringify(op, null, 2)));
+                value.append(node('pre', JSON.stringify(plainOperation(op, index), null, 2)));
         }
         return value;
     }
@@ -122,8 +150,8 @@
             row.id = 'operation-' + index;
             const content = node('div', '');
             const details = node('details', '');
-            details.append(node('summary', op.type), node('pre', JSON.stringify(op, null, 2)));
-            const value = operationValue(op);
+            details.append(node('summary', op.type), node('pre', JSON.stringify(plainOperation(op, index), null, 2)));
+            const value = operationValue(op, index);
             content.append(value.querySelector('pre') ? node('strong', op.type) : details, value);
             for (const issue of snapshot?.issues || []) {
                 if (issue.operation !== index) continue;
@@ -203,7 +231,7 @@
         if (mode === 'Text') {
             text.textContent = snapshot?.text || tx.operations.map((op, index) =>
                 '#' + index + ' ' + op.type + ' · ' + (op.source || tx.source) + '\n' +
-                operationValue(op).textContent).join('\n\n');
+                operationValue(op, index).textContent).join('\n\n');
         }
     }
 
