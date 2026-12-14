@@ -16,6 +16,7 @@ from stellar_sdk import (
 )
 from stellar_sdk.operation.create_claimable_balance import Claimant, ClaimPredicate
 from stellar_sdk.sep import stellar_uri
+from stellar_sdk.exceptions import BadSignatureError
 from sqlalchemy import select
 
 from other.cache_tools import async_cache_with_ttl
@@ -62,8 +63,18 @@ async def check_publish_state(tx_hash: str) -> tuple[int, str]:
             async with current_app.db_pool() as db_session:
                 repo = TransactionRepository(db_session)
                 transaction = await repo.get_by_hash(tx_hash)
-                if transaction and transaction.state != 2:
+                if transaction:
                     transaction.state = 2
+                    if data.get("envelope_xdr"):
+                        # Импорт подписей — лучшее усилие: сбой не должен скрывать «отправлено».
+                        try:
+                            await import_on_chain_signatures(
+                                repo, transaction, data["envelope_xdr"], date
+                            )
+                        except Exception as e:
+                            logger.warning(
+                                f"Can`t import on-chain signatures for {tx_hash}: {e}"
+                            )
                     await repo.commit()
             if data["successful"]:
                 return 1, date
@@ -74,6 +85,66 @@ async def check_publish_state(tx_hash: str) -> tuple[int, str]:
     except Exception as e:
         logger.warning(f"Error checking publish state: {e}")
         return 0, "Unknown"
+
+
+async def import_on_chain_signatures(
+    repo: TransactionRepository,
+    transaction: Transactions,
+    envelope_xdr: str,
+    ledger_time: str,
+) -> int:
+    """Дописывает в базу подписи из отправленного на цепочку конверта.
+
+    Подпись ищется по hint среди подписантов снимка transaction.json и проверяется
+    этим ключом. Ключ из снимка, которого нет в t_signers, регистрируется через
+    add_signer — иначе подпись не попадёт в счётчик веса. Повторный вызов
+    ничего не добавляет. Возвращает число добавленных подписей.
+    """
+    try:
+        snapshot = json.loads(transaction.json or "")
+        signers_by_hint = {
+            signer[2]: signer[0]
+            for account in snapshot.values()
+            for signer in account["signers"]
+        }
+        envelope = TransactionEnvelope.from_xdr(
+            envelope_xdr, network_passphrase=Network.PUBLIC_NETWORK_PASSPHRASE
+        )
+    except Exception as e:
+        logger.warning(f"Can`t read on-chain envelope for {transaction.hash}: {e}")
+        return 0
+
+    stored = {
+        row.signature_xdr
+        for row in await repo.get_all_signatures_for_transaction(transaction.hash)
+    }
+    signed_at = datetime.strptime(ledger_time, "%Y-%m-%d %H:%M:%S")
+    added = 0
+    for signature in envelope.signatures:
+        xdr = signature.to_xdr_object().to_xdr()
+        public_key = signers_by_hint.get(signature.signature_hint.hex())
+        if xdr in stored or public_key is None:
+            continue
+        try:
+            Keypair.from_public_key(public_key).verify(
+                envelope.hash(), signature.signature
+            )
+        except BadSignatureError:  # hint совпал случайно
+            continue
+        signer = await repo.get_signer_by_public_key(public_key)
+        if signer is None:
+            await add_signer(public_key)
+            signer = await repo.get_signer_by_public_key(public_key)
+        await repo.add_signature(
+            Signatures(
+                signature_xdr=xdr,
+                signer_id=signer.id,
+                transaction_hash=transaction.hash,
+                add_dt=signed_at,
+            )
+        )
+        added += 1
+    return added
 
 
 def _asset_from_horizon(value: str) -> Asset:

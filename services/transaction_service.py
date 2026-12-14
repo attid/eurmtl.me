@@ -173,6 +173,9 @@ class TransactionService:
         transaction_env = TransactionEnvelope.from_xdr(
             transaction.body, network_passphrase=Network.PUBLIC_NETWORK_PASSPHRASE
         )
+        # До сборки таблицы подписантов: для отправленной транзакции Horizon
+        # заодно доставит подписи с цепочки в базу, и счётчик покажет их сразу.
+        publish_state = await check_publish_state(transaction.hash)
 
         # Preload users and database signer/signature data in bulk.
         all_public_keys = [
@@ -327,8 +330,6 @@ class TransactionService:
                     signature.hidden,
                 ]
             )
-
-        publish_state = await check_publish_state(transaction.hash)
 
         # Статус моей подписи для залогиненного пользователя
         my_signature = (
