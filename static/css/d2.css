@@ -1,5 +1,5 @@
 /* Карточки транзакций в списке вопросов D2 — по эскизу из треда о редизайне D2. */
-.txgroup { display: grid; gap: 6px; margin-top: 8px; max-width: 46rem; }
+.txgroup { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 8px; max-width: 46rem; }
 .tx { background: var(--tblr-bg-surface, #fff); border: 1px solid var(--tblr-border-color, #dce4ee); border-radius: 8px; line-height: 1.4; }
 .tx:hover { border-color: #a9c7e9; }
 .txmain { display: flex; align-items: center; gap: 12px; padding: 10px 12px; cursor: pointer; list-style: none; }
@@ -47,3 +47,13 @@
     .weight { grid-template-columns: 5.5rem 1fr 3.5rem; gap: 7px; }
     .txfooter { overflow-wrap: anywhere; }
 }
+
+/* Редактор вопроса: слева тема и текст, справа параметры и транзакции; на мобильных — одна колонка. */
+.d2-editor-layout { display: grid; grid-template-columns: minmax(0, 1fr) 17rem; gap: 1rem; align-items: start; }
+.d2-editor-main, .d2-editor-side { min-width: 0; }
+.d2-editor-side .txgroup { max-width: none; margin-top: 0; }
+/* Узкая колонка: пилюля и ссылка переносятся под название. */
+.d2-editor-side .txmain { flex-wrap: wrap; row-gap: 4px; }
+.d2-editor-side .txbody { flex-basis: calc(100% - 47px); }
+.d2-editor-side .txright { width: 100%; justify-content: flex-end; padding-left: 47px; }
+@media (max-width: 991px) { .d2-editor-layout { grid-template-columns: 1fr; } }
