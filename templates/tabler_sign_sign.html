@@ -58,14 +58,17 @@
         {% endfor %}
         <a href="#signer-list" onclick="document.getElementById('signer-list').open=true">View all signers</a>
         <hr class="my-3">
+        {% set signed_by_me = my_signature is mapping and my_signature.status == 'signed' %}
         {% if publish_state[0] %}
         <strong class="{{ 'text-success' if publish_state[0] == 1 else 'text-danger' }}">
             {{ 'Published' if publish_state[0] == 1 else 'Transaction failed' }}</strong>
         <p class="text-secondary">{{ publish_state[1] }} UTC</p>
-        <a class="btn w-100" href="https://viewer.eurmtl.me/transaction/{{ tx_hash }}">View in Explorer ↗</a>
+        <div class="d-grid gap-2 sign-actions">
+            <button class="btn {{ 'btn-primary' if not progress.ready and not signed_by_me }}" data-bs-toggle="modal" data-bs-target="#signModal">Sign transaction</button>
+            <a class="btn" href="https://viewer.eurmtl.me/transaction/{{ tx_hash }}">View in Explorer ↗</a>
+        </div>
         {% else %}
         <div class="mb-2 fw-bold">{{ 'Ready to send' if progress.ready else 'Collecting signatures' }}</div>
-        {% set signed_by_me = my_signature is mapping and my_signature.status == 'signed' %}
         <div class="d-grid gap-2 sign-actions">
             <button class="btn {{ 'btn-primary' if not progress.ready and not signed_by_me }}" data-bs-toggle="modal" data-bs-target="#signModal">Sign transaction</button>
             <a href="?send" class="btn {{ 'btn-primary order-first' if progress.ready else 'btn-ghost-secondary' }}">Send to Stellar</a>
