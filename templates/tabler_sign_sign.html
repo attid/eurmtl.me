@@ -7,7 +7,7 @@
 <div aria-hidden="true"><img src="https://mc.yandex.ru/watch/95900394" referrerpolicy="no-referrer-when-downgrade" style="position:absolute; left:-9999px;" alt=""></div>
 {% endblock %}
 
-{% block head_scripts %}<link rel="stylesheet" href="/static/css/sign_tools.css?20261213-3">{% endblock %}
+{% block head_scripts %}<link rel="stylesheet" href="/static/css/sign_tools.css?20261213-4">{% endblock %}
 
 {% block content %}
 {% set progress = namespace(ready=signers_table|length > 0) %}
@@ -86,7 +86,7 @@
             </div>
             <div class="modal-body">
                 <div class="d-grid gap-2 sign-methods">
-                    <a class="btn" href="https://t.me/MyMTLWalletBot?start=sign_{{ uuid }}" target="_blank"><img src="/static/img/mmwb.svg" width="18" class="me-2" alt="">MyMTLWalletBot ↗</a>
+                    <a class="btn" href="https://t.me/MyMTLWalletBot?start=sign_{{ uuid }}" target="_blank"><span class="mmwb-icon me-2" aria-hidden="true"></span>MyMTLWalletBot ↗</a>
                     <button class="btn" data-bs-dismiss="modal" onclick="generateSEP07()"><i class="ti ti-qrcode me-2"></i>Wallet / SEP-07</button>
                     <a class="btn" href="https://lab.stellar.org/transaction/sign?$=network$id=mainnet&label=Mainnet&horizonUrl=https:////horizon.stellar.org&rpcUrl=&passphrase=Public%20Global%20Stellar%20Network%20/;%20September%202015;;" target="_blank"><i class="ti ti-flask me-2"></i>Stellar Laboratory ↗</a>
                     <button class="btn" onclick="openSigningForm(false)"><i class="ti ti-clipboard me-2"></i>Paste signed XDR</button>
