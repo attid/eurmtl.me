@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, patch
 from contextlib import ExitStack
 from tests.routers.test_d2_workspace import _secretaries_mock, _user_org_names_mock
 
+pytestmark = pytest.mark.core
+
 SECRETARY_ID = 1837984392
 PFM_ADDRESS = "GACKTN5DAZGWXRWB2WLM6OPBDHAMT6SJNGLJZPQMEZBUR4JUGBX2UK7V"
 

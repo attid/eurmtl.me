@@ -38,6 +38,8 @@ from services.d2_channel_import import (
     validate_channel_post_payload,
 )
 
+pytestmark = pytest.mark.core
+
 CHAT = {"id": -1002042260878, "type": "channel"}
 
 

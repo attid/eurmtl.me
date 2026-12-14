@@ -11,6 +11,8 @@ import pytest
 from other.grist_tools import MTLGrist, grist_manager
 from routers.decision import TagError, _d2_invalidate_cache, parse_tags, tags_from_cell
 
+pytestmark = pytest.mark.core
+
 SECRETARY_ID = 1837984392  # itolstov: секретарь PFM, GORA, USDMM и MTLA (сид)
 GORA_DRAFT_UUID = "aaaabbbbccccddddeeeeffff00003333"  # GORA вопрос 1, черновик
 PFM_R1_UUID = "aaaabbbbccccddddeeeeffff00001111"  # PFM вопрос 1, чтение 1

@@ -32,6 +32,8 @@ from services.d2_readings import (
     save_reading,
 )
 
+pytestmark = pytest.mark.core
+
 WEB = Actor(1837984392, "Itolstov", "web")  # регистр и '@' неважны → @itolstov
 AGENT = Actor(24680, "goramember", "mcp")
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)

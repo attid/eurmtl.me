@@ -6,7 +6,7 @@ from stellar_sdk import Account, Keypair, Network, TransactionBuilder
 
 from db.sql_models import Signatures, Signers, Transactions
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.core]
 
 live_only = pytest.mark.skipif(
     not os.getenv("RUN_LIVE_TESTS"), reason="Horizon read only"

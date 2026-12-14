@@ -18,6 +18,8 @@ from routers.d2_channel_import import CHANNEL_POST_MAX_BYTES, IMPORT_ORG, import
 from services.d2_channel_import import created_at
 from tests.fixtures.horizon import get_free_port
 
+pytestmark = pytest.mark.core
+
 URL = "/remote/d2_channel_post"
 MTLA_CHAT_ID = -1002042260878
 GORA_CHAT_ID = -1001767165598

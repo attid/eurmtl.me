@@ -9,7 +9,7 @@ from stellar_sdk import Account, Keypair, Network, TransactionBuilder
 from db.sql_models import Signatures, Signers, Transactions
 from services.transaction_service import TransactionService
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.core]
 
 
 class PageLinks(HTMLParser):

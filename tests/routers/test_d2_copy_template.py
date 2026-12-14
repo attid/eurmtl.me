@@ -25,6 +25,8 @@ from tests.routers.test_d2_workspace import (
     _user_org_names_mock,
 )
 
+pytestmark = pytest.mark.core
+
 
 def _pfm_visible_mocks():
     """Секретарь + подписант PFM: вопрос PFM виден, GORA/USDMM — нет."""

@@ -1,6 +1,8 @@
 import pytest
 from unittest.mock import AsyncMock, patch, MagicMock
 
+pytestmark = pytest.mark.core
+
 YANDEX_METRICA_JS = "https://mc.yandex.ru/metrika/tag.js"
 YANDEX_METRICA_PIXEL = "https://mc.yandex.ru/watch/95900394"
 YANDEX_METRICA_PIXEL_TAG = '<img src="https://mc.yandex.ru/watch/95900394" referrerpolicy="no-referrer-when-downgrade"'

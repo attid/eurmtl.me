@@ -14,7 +14,10 @@
 - Lint: `just lint` (`ruff check`).
 - Types: `just types` (`pyright`).
 - Tests: `just test` (`pytest`).
-- Fast tests: `just test-fast`.
+- Core tests (sign tools, D2 — marker `core`): `just test-core`, for frequent runs
+  while iterating; a new test gets `core` only when the owner calls the feature
+  primary, otherwise ask.
+- Full suite without live: `just test` / `just test-fast` (`--maxfail=1`), before commit.
 - Architecture checks: `just arch-test`.
 - Changed-file checks: `just check-changed`.
 - Full gate: `just check`.
@@ -25,7 +28,7 @@ For behavior changes:
 
 1. Add or update test first.
 2. Implement minimal change.
-3. Run focused tests.
+3. Run focused tests (`just test-core` while iterating).
 4. Run full relevant checks (`lint`, `types`, `test`).
 
 Тесты: подменять результат функции запрещено (см. `AGENTS.md`, раздел 5 —
@@ -37,7 +40,7 @@ External API boundary (Horizon, Soroban RPC, сторонние HTTP API):
   внешний сервис эмулируется локальным сервером на 127.0.0.1: реальный клиент,
   SDK и разбор ответа выполняются как в бою (`tests/fixtures/horizon.py`,
   `tests/fixtures/d2_stand.py`).
-- `just test`, `just test-fast` и `just check` не выходят во внешнюю сеть. Код,
+- `just test`, `just test-fast`, `just test-core` и `just check` не выходят во внешнюю сеть. Код,
   который дёргает внешний API, проверяется автоматическими тестами через
   эмулятор; исключение — владелец признал функционал необязательным и оставил
   для него только живой смок (пример: импорт подписей отправленной транзакции,

@@ -3,6 +3,8 @@
 import pytest
 from unittest.mock import AsyncMock, patch
 
+pytestmark = pytest.mark.core
+
 DRAFT_UUID = "aaaabbbbccccddddeeeeffff00003333"  # вопрос №2, GORA, TELEGRAM_LINK=""
 PUBLISHED_UUID = "aaaabbbbccccddddeeeeffff00001111"  # вопрос №1, PFM, чтение 1
 

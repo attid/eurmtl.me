@@ -11,7 +11,7 @@ import pytest
 
 from other.grist_tools import MTLGrist
 
-pytestmark = pytest.mark.asyncio
+pytestmark = [pytest.mark.asyncio, pytest.mark.core]
 
 URL = "/d2/preview"
 SECRETARY_ID = 1837984392  # itolstov: секретарь PFM, GORA, USDMM и MTLA (сид стенда)

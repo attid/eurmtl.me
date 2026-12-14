@@ -12,6 +12,8 @@ from stellar_sdk.operation import Payment, AccountMerge, SetOptions
 
 from services.stellar_client import extract_sources, main_fund_address
 
+pytestmark = pytest.mark.core
+
 
 # --- Тест 0: Интеграционный тест с реальным Horizon API ---
 

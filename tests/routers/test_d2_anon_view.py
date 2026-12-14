@@ -15,6 +15,8 @@ from tests.routers.test_d2_workspace import (
     _user_org_names_mock,
 )
 
+pytestmark = pytest.mark.core
+
 SECRETARY_ID = 1837984392
 SECRETARY_SESSION = {"id": SECRETARY_ID, "username": "itolstov"}
 PUBLISHED_UUID = "5e458fb9f82d4445b5954298d39a3831"

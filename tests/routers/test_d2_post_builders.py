@@ -7,6 +7,8 @@ import pytest
 from routers.decision import _d2_base_url, _d2_post_html, _d2_rich_blocks, get_full_text
 from services.rich_converter import html_to_rich_message
 
+pytestmark = pytest.mark.core
+
 LINKS = (
     ("https://t.me/c/a/1",),
     ("https://t.me/c/b/2",),

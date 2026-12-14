@@ -8,6 +8,8 @@
 import pytest
 from unittest.mock import AsyncMock, patch
 
+pytestmark = pytest.mark.core
+
 PFM_PUBLIC_TOKEN = "test_public_token_pfm"  # как в сиде стенда
 
 QUESTIONS = [
