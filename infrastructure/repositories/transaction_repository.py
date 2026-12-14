@@ -1,6 +1,6 @@
 import json
 from typing import List, Optional, Any
-from sqlalchemy import select, desc, exists, func
+from sqlalchemy import select, desc, exists, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from db.sql_models import Transactions, Signers, Signatures, TransactionAnalysis
 
@@ -107,6 +107,12 @@ class TransactionRepository:
         )
         return result.scalars().first()
 
+    async def get_signers_by_tg_id(self, tg_id: int) -> list[Signers]:
+        result = await self.session.execute(
+            select(Signers).filter(Signers.tg_id == tg_id)
+        )
+        return list(result.scalars().all())
+
     async def get_signer_by_signature_hint(self, hint: str) -> Optional[Signers]:
         result = await self.session.execute(
             select(Signers).filter(Signers.signature_hint == hint)
@@ -131,8 +137,9 @@ class TransactionRepository:
         source_account: str = "",
         owner_id: Optional[int] = None,
         signer_address: str = "",
-        offset: int = 0,
-        limit: int = 100,
+        offset: Optional[int] = 0,
+        limit: Optional[int] = 100,
+        awaiting_keys: Optional[list[str]] = None,
     ) -> List[Any]:
 
         query = select(
@@ -159,9 +166,20 @@ class TransactionRepository:
                 .filter(Signers.public_key == signer_address)
             )
             query = query.filter(Transactions.hash.in_(signed))
+        if awaiting_keys:
+            # Снимок подписантов хранится текстом, поэтому достаточно подстроки с ключом.
+            # Точный статус считается в сервисе, там же режутся страницы.
+            query = query.filter(
+                Transactions.state.notin_([2, 3]),
+                or_(*[Transactions.json.like(f"%{key}%") for key in awaiting_keys]),
+            )
 
         query = query.order_by(Transactions.add_dt.desc(), Transactions.hash.desc())
-        result = await self.session.execute(query.offset(offset).limit(limit))
+        if offset:
+            query = query.offset(offset)
+        if limit:
+            query = query.limit(limit)
+        result = await self.session.execute(query)
         return result.all()
 
     async def visible_signers_for_page(self, hashes: list[str]) -> dict[str, set[str]]:

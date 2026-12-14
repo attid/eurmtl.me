@@ -22,6 +22,8 @@
 .sign-details summary { font-weight: 600; cursor: pointer; }
 .sign-details[open] > summary { margin-bottom: 1rem; }
 .sign-side .progress { height: .45rem; margin: .45rem 0 1rem; }
+.my-signature { display: grid; gap: .15rem; margin-bottom: 1rem; padding: .65rem .8rem; border-radius: .5rem; }
+.my-signature a { font-family: var(--tblr-font-monospace, monospace); }
 .sign-methods .btn { justify-content: flex-start; min-height: 2.75rem; }
 #sign-review, #sign-review pre, .sign-side, .page-title { overflow-wrap: anywhere; }
 #transaction-meta {
