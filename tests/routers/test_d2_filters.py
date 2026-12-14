@@ -1,5 +1,7 @@
 """Дропдаун статусов списка: «Требует внимания» + «Черновики» + «Все»."""
 
+import re
+
 import pytest
 from unittest.mock import AsyncMock, patch
 from contextlib import ExitStack
@@ -79,6 +81,15 @@ def _seed():
         },
     ]
     return questions, data
+
+
+def _active_tab(body: str) -> str:
+    """Подпись активной вкладки фильтра списка (Требует внимания / Черновики / …)."""
+    match = re.search(
+        r'class="nav-link active"\s+href="[^"]*">\s*([^<]+?)\s*</a>', body
+    )
+    assert match, "нет активной вкладки"
+    return match.group(1)
 
 
 @pytest.mark.asyncio
@@ -162,7 +173,7 @@ async def test_default_view_is_attention_selected(client):
             stack.enter_context(cm)
         resp = await client.get("/d2/fragment/edit")
     body = (await resp.get_data()).decode()
-    assert 'value="active" selected' in body
+    assert _active_tab(body) == "Требует внимания"
     assert "Требует внимания" in body
     # Дефолт — не только вид, но и ПРИМЕНЁННЫЙ фильтр: в таблице только
     # active/control (регрессия: вид «Требует внимания», данные — все).
@@ -193,7 +204,7 @@ async def test_search_without_status_finds_all(client):
     assert resp.status_code == 200
     assert "DoneQ" in body
     # Комбобокс на «Все» — статус не применялся.
-    assert 'value="all" selected' in body
+    assert _active_tab(body) == "Все"  # поиск без статуса — вкладка «Все»
 
 
 @pytest.mark.asyncio
@@ -219,7 +230,7 @@ async def test_search_plus_explicit_status_narrows(client):
     assert "ActiveQ" in body
     assert "DoneQ" not in body
     # Выбранный статус отображается как есть.
-    assert 'value="active" selected' in body
+    assert _active_tab(body) == "Требует внимания"
 
 
 @pytest.mark.asyncio

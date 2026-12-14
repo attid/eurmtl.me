@@ -1,39 +1,89 @@
+{% set tx_by_reading = tx_by_reading | default({}) %}
+{% macro tx_card(t) %}
+{% set kind = 'sent' if t.state == 2 else 'cancelled' if t.state == 3 else 'ready' if t.ready else 'wait' %}
+<details class="tx tx-{{ kind }}">
+    <summary class="txmain">
+        <span class="txicon"><i class="ti ti-{{ 'check' if kind != 'wait' else 'clock' }}"></i></span>
+        <span class="txbody">
+            <a href="/sign_tools/{{ t.hash }}" class="tname">{{ t.description or t.hash[:10] }}</a>
+            <span class="txmeta">
+                {% if t.state == 2 %}<span class="published">Опубликована</span>
+                {% elif t.state == 3 %}<span>Отменена</span>
+                {% elif t.ready %}<span class="published">Готова к отправке</span>
+                {% else %}<span>Сбор подписей</span>{% endif %}
+                {% if t.my_signature and t.my_signature.status != 'not_signer' and t.state not in (2, 3) %}
+                <span class="sep">·</span>
+                {% if t.my_signature.status == 'pending' %}<span class="mine">Ждёт вашу подпись</span>
+                {% elif t.my_signature.status == 'signed' %}<span>Вы подписали</span>
+                {% else %}<span>Подпись необязательна</span>{% endif %}
+                {% endif %}
+            </span>
+        </span>
+        <span class="txright">
+            <span class="tx-pill">{% if t.weights | length == 1 %}{{ t.weights[0][1] }} / {{ t.weights[0][2] }}{% elif t.weights %}{{ t.reached }} из {{ t.weights | length }} счетов{% else %}вес неизвестен{% endif %}</span>
+            <a class="linkbtn" href="/sign_tools/{{ t.hash }}" title="Открыть Sign Tools"><i class="ti ti-external-link"></i></a>
+        </span>
+    </summary>
+    <div class="extra">
+        <div class="extrahead">Вес подписей по счетам</div>
+        {% for source, has, threshold in t.weights %}
+        {% set reached = threshold == 0 or has >= threshold %}
+        <div class="weight">
+            <a href="https://viewer.eurmtl.me/account/{{ source }}" target="_blank" rel="noopener" title="{{ source }}">{{ source[:5] }}…{{ source[-5:] }}</a>
+            <span class="track"><span class="fill" style="width: {{ 100 if threshold == 0 else [100, has * 100 / threshold]|min }}%"></span></span>
+            <b class="{{ 'reached' if reached }}">{{ has }} / {{ threshold }}</b>
+        </div>
+        {% else %}
+        <div class="text-secondary">Нет снимка подписантов.</div>
+        {% endfor %}
+        <div class="txfooter">
+            <span>{{ t.hash[:10] }}…{{ t.hash[-8:] }}</span>
+            <a href="/sign_tools/{{ t.hash }}">Открыть Sign Tools ↗</a>
+        </div>
+    </div>
+</details>
+{% endmacro %}
 <div class="card mb-3">
     <div class="card-body py-2">
-        <form method="get" action="/d2/fragment/edit" id="d2-filter-form" class="row g-2 align-items-center">
-            {% if current_uuid %}
-            <input type="hidden" name="uuid" value="{{ current_uuid }}">
-            {% endif %}
-            <!-- Флаг «статус выбран руками»: Enter в поиске сабмитит форму
-                 без него — сервер игнорирует status при q и ищет по всем.
-                 onchange селекта ставит флаг — статус применяется к поиску
-                 (вариант 2, решение владельца 2026-10-11). -->
-            <input type="hidden" name="status_changed" value="">
-            <div class="col-auto">
+        <!-- Вкладки — основные фильтры списка; поиск идёт внутри текущей вкладки.
+             Конкретный статус (#next, #done…) — отдельный селектор. -->
+        {% set tabs = [('active', 'Требует внимания'), ('drafts', 'Черновики'), ('ready', 'Готовы к отправке'), ('all', 'Все')] %}
+        {% set keep = {'q': query or None, 'uuid': current_uuid or None} %}
+        <ul class="nav nav-tabs card-tabs mb-2">
+            {% for value, label in tabs %}
+            <li class="nav-item">
+                <a class="nav-link {% if status_filter == value %}active{% endif %}"
+                   href="{{ url_for('decision.cmd_d2_edit', status=value, status_changed='1', **keep) }}">{{ label }}</a>
+            </li>
+            {% endfor %}
+        </ul>
+        <div class="d-flex flex-wrap gap-2 align-items-center">
+            <form method="get" action="/d2/fragment/edit" id="d2-filter-form" class="d-flex gap-2 align-items-center">
+                {% if current_uuid %}<input type="hidden" name="uuid" value="{{ current_uuid }}">{% endif %}
+                {# Вкладка выбрана явно — поиск идёт внутри неё; с дефолтного экрана поиск по всем (решение 2026-10-11). #}
+                {% if status_selected and status_filter in ('active', 'drafts', 'ready', 'all') %}
+                <input type="hidden" name="status" value="{{ status_filter }}">
+                <input type="hidden" name="status_changed" value="1">
+                {% endif %}
                 <input type="text" class="form-control" name="q" value="{{ query }}" placeholder="Поиск по номеру или теме">
-                <!-- Enter в поле поиска: без явной submit-кнопки часть браузеров
-                     не сабмитит одноинпутную форму. Кнопка скрыта, вне табуляции. -->
-                <button type="submit" class="visually-hidden" tabindex="-1">Найти</button>
-            </div>
-            <div class="col-auto">
-                <select name="status" class="form-select"
-                        onchange="this.form.status_changed.value='1'; this.form.submit()">
-                    <option value="active" {% if status_filter == 'active' %}selected{% endif %}>Требует внимания</option>
-                    <option value="drafts" {% if status_filter == 'drafts' %}selected{% endif %}>Черновики</option>
-                    <option value="all" {% if status_filter == 'all' %}selected{% endif %}>Все</option>
+                <button type="submit" class="btn btn-outline-secondary">Найти</button>
+            </form>
+            <form method="get" action="/d2/fragment/edit" class="d-flex gap-2 align-items-center">
+                {% if current_uuid %}<input type="hidden" name="uuid" value="{{ current_uuid }}">{% endif %}
+                <input type="hidden" name="q" value="{{ query }}">
+                <input type="hidden" name="status_changed" value="1">
+                <select name="status" class="form-select" onchange="this.form.submit()">
+                    <option value="" {% if status_filter not in statuses %}selected{% endif %}>Конкретный статус…</option>
                     {% for st in statuses %}
                     <option value="{{ st }}" {% if status_filter == st %}selected{% endif %}>{{ st }}</option>
                     {% endfor %}
                 </select>
-                <noscript><button type="submit" class="btn btn-outline-secondary ms-1">Фильтр</button></noscript>
-            </div>
-            {% if query or (status_filter and status_filter != 'active') %}
-            <div class="col-auto">
-                <a href="/d2/fragment/edit{% if current_uuid %}?uuid={{ current_uuid }}{% endif %}"
-                   class="btn btn-outline-secondary" title="Сбросить фильтры">⟲ Сброс</a>
-            </div>
+            </form>
+            {% if query or status_filter != 'active' %}
+            <a href="/d2/fragment/edit{% if current_uuid %}?uuid={{ current_uuid }}{% endif %}"
+               class="btn btn-outline-secondary" title="Сбросить фильтры">⟲ Сброс</a>
             {% endif %}
-        </form>
+        </div>
     </div>
 </div>
 <div class="card">
@@ -53,7 +103,10 @@
                     {% for row in items %}
                     <tr {% if current_uuid and row.uuids %}class="{{ 'table-primary' if current_uuid in row.uuids else '' }}"{% endif %}>
                         <td>{% if current_uuid and current_uuid in row.uuids %}<span class="badge bg-primary-lt">редактируемое</span> {% endif %}{{ row.number }}</td>
-                        <td><a href="/d2/{{ row.first_uuid }}">{{ row.title }}</a>{% if row.is_draft %} <span class="badge bg-warning-lt">черновик</span>{% endif %}</td>
+                        <td><a href="/d2/{{ row.first_uuid }}">{{ row.title }}</a>{% if row.is_draft %} <span class="badge bg-warning-lt">черновик</span>{% endif %}
+                            {% set txs = tx_by_reading.get(row.published_uuid, []) %}
+                            {% if txs %}<div class="txgroup">{% for t in txs %}{{ tx_card(t) }}{% endfor %}</div>{% endif %}
+                        </td>
                         <td>{{ row.reading }}</td>
                         <td>{{ row.status }}</td>
                         <td>{{ row.readings_count }}</td>
