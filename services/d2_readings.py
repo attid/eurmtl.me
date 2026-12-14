@@ -212,6 +212,32 @@ def _is_published(row: dict | None) -> bool:
     return _web()._row_is_published(row)
 
 
+async def question_backlink(reading_uuid: str | None) -> dict | None:
+    """Вопрос чтения для страницы Sign Tools: организация, номер, тема, чтение,
+    ссылка на пост. Только если текущий пользователь видит организацию вопроса;
+    иначе None — без намёка на привязку."""
+    if not reading_uuid:
+        return None
+    web = _web()
+    questions, question_data, _ = await web._load_question_tables()
+    reading = next((r for r in question_data if r.get("UUID") == reading_uuid), None)
+    if reading is None:
+        return None
+    question = next(
+        (q for q in questions if q.get("id") == reading.get("QUESTION_ID")), None
+    )
+    if question is None or _org_of(question) not in await web._user_visible_orgs():
+        return None
+    return {
+        "org": _org_of(question),
+        "number": question.get("NUMBER"),
+        "title": question.get("TITLE") or "",
+        "reading": reading.get("READING"),
+        "uuid": reading_uuid,
+        "telegram_link": reading.get("TELEGRAM_LINK") or "",
+    }
+
+
 def reading_is_open(status: str) -> bool:
     """Открытое чтение: статус содержит #active или #control."""
     return any(mark in (status or "") for mark in ("#active", "#control"))

@@ -15,6 +15,14 @@
     {% if record.has_votes|int < record.threshold|int %}{% set progress.ready = false %}{% endif %}
 {% endfor %}
 {% set my_states = {'pending': ('Your signature is pending', 'warning', 'point'), 'signed': ('You have signed', 'success', 'check'), 'optional': ('Your signature is optional', 'info', 'info-circle'), 'not_signer': ('You are not a signer', 'secondary', 'user-x')} %}
+{% if d2_question %}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+    <span class="badge bg-primary-lt">{{ d2_question.org }}</span>
+    <a href="/d2/{{ d2_question.uuid }}">Вопрос №{{ d2_question.number }} · {{ d2_question.title }}</a>
+    <span class="text-secondary">чтение {{ d2_question.reading }}</span>
+    {% if d2_question.telegram_link %}<a href="{{ d2_question.telegram_link }}" target="_blank" rel="noopener">В Telegram ↗</a>{% endif %}
+</div>
+{% endif %}
 <div class="review-head mb-4">
     <code class="text-break">{{ tx_hash }}</code>
     <div class="d-flex gap-2 flex-wrap">

@@ -285,6 +285,17 @@ async def start_add_transaction():
     )
 
 
+async def _d2_question(transaction) -> dict | None:
+    """Привязка «транзакция → вопрос D2» для показа на странице; только для тех,
+    кто видит организацию вопроса."""
+    from services.d2_readings import question_backlink
+
+    reading_uuid = getattr(transaction, "d2_uuid", None)
+    return (
+        await question_backlink(reading_uuid) if isinstance(reading_uuid, str) else None
+    )
+
+
 @blueprint.route("/sign_tools/<tr_hash>", methods=("GET", "POST"))
 async def show_transaction(tr_hash):
     if len(tr_hash) != 64 and len(tr_hash) != 32:
@@ -309,6 +320,8 @@ async def show_transaction(tr_hash):
 
         # Load details
         data = await service.get_transaction_details(tr_hash, user_id)
+        if data is not None:
+            data["d2_question"] = await _d2_question(data.get("transaction"))
 
         if data is None:
             return "Transaction not exist =("
@@ -345,6 +358,7 @@ async def show_transaction(tr_hash):
 
             # Refresh data after updates
             data = await service.get_transaction_details(tr_hash, user_id)
+            data["d2_question"] = await _d2_question(data.get("transaction"))
 
     # Extract objects for template and send logic
     transaction = data["transaction"]
