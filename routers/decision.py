@@ -906,9 +906,42 @@ async def cmd_d2_show(question_uuid):
             is_secretary=is_secretary, row=data_row, username=_session_username()
         )
     )
+    # Републикация опубликованного чтения (правка поста на месте) — секретарю.
+    can_republish = (
+        not readonly_view
+        and not is_draft
+        and can_publish_web(
+            is_secretary=is_secretary, row=data_row, username=_session_username()
+        )
+    )
+    # Транзакции чтения — справочно в редакторе; у черновика без привязок —
+    # последнего опубликованного чтения этого вопроса.
+    transactions: list[dict] = []
+    transactions_note = ""
+    if not readonly_view:
+        async with current_app.db_pool() as db_session:
+            service = TransactionService(db_session)
+            user_id = int(session.get("userdata", {}).get("id", 0))
+            transactions = await service.reading_transactions([question_uuid], user_id)
+            transactions = transactions.get(question_uuid, [])
+            if not transactions:
+                previous = [
+                    (r, u)
+                    for r, u, draft in readings_nav
+                    if u and not draft and r < reading
+                ]
+                if previous:
+                    prev_reading, prev_uuid = max(previous)
+                    found = await service.reading_transactions([prev_uuid], user_id)
+                    transactions = found.get(prev_uuid, [])
+                    if transactions:
+                        transactions_note = f"С прошлого чтения (№{prev_reading})"
     workspace_ctx = {} if readonly_view else await _d2_workspace_context()
     return await render_template(
         "d2_question.html",
+        can_republish=can_republish,
+        transactions=transactions,
+        transactions_note=transactions_note,
         question_number=question_number,
         row_uuid=question_uuid,
         statuses=statuses_list,

@@ -1,48 +1,5 @@
+{% from '_d2_tx_card.html' import tx_card %}
 {% set tx_by_reading = tx_by_reading | default({}) %}
-{% macro tx_card(t) %}
-{% set kind = 'sent' if t.state == 2 else 'cancelled' if t.state == 3 else 'ready' if t.ready else 'wait' %}
-<details class="tx tx-{{ kind }}">
-    <summary class="txmain">
-        <span class="txicon"><i class="ti ti-{{ 'check' if kind != 'wait' else 'clock' }}"></i></span>
-        <span class="txbody">
-            <a href="/sign_tools/{{ t.hash }}" class="tname">{{ t.description or t.hash[:10] }}</a>
-            <span class="txmeta">
-                {% if t.state == 2 %}<span class="published">Опубликована</span>
-                {% elif t.state == 3 %}<span>Отменена</span>
-                {% elif t.ready %}<span class="published">Готова к отправке</span>
-                {% else %}<span>Сбор подписей</span>{% endif %}
-                {% if t.my_signature and t.my_signature.status != 'not_signer' and t.state not in (2, 3) %}
-                <span class="sep">·</span>
-                {% if t.my_signature.status == 'pending' %}<span class="mine">Ждёт вашу подпись</span>
-                {% elif t.my_signature.status == 'signed' %}<span>Вы подписали</span>
-                {% else %}<span>Подпись необязательна</span>{% endif %}
-                {% endif %}
-            </span>
-        </span>
-        <span class="txright">
-            <span class="tx-pill">{% if t.weights | length == 1 %}{{ t.weights[0][1] }} / {{ t.weights[0][2] }}{% elif t.weights %}{{ t.reached }} из {{ t.weights | length }} счетов{% else %}вес неизвестен{% endif %}</span>
-            <a class="linkbtn" href="/sign_tools/{{ t.hash }}" title="Открыть Sign Tools"><i class="ti ti-external-link"></i></a>
-        </span>
-    </summary>
-    <div class="extra">
-        <div class="extrahead">Вес подписей по счетам</div>
-        {% for source, has, threshold in t.weights %}
-        {% set reached = threshold == 0 or has >= threshold %}
-        <div class="weight">
-            <a href="https://viewer.eurmtl.me/account/{{ source }}" target="_blank" rel="noopener" title="{{ source }}">{{ source[:5] }}…{{ source[-5:] }}</a>
-            <span class="track"><span class="fill" style="width: {{ 100 if threshold == 0 else [100, has * 100 / threshold]|min }}%"></span></span>
-            <b class="{{ 'reached' if reached }}">{{ has }} / {{ threshold }}</b>
-        </div>
-        {% else %}
-        <div class="text-secondary">Нет снимка подписантов.</div>
-        {% endfor %}
-        <div class="txfooter">
-            <span>{{ t.hash[:10] }}…{{ t.hash[-8:] }}</span>
-            <a href="/sign_tools/{{ t.hash }}">Открыть Sign Tools ↗</a>
-        </div>
-    </div>
-</details>
-{% endmacro %}
 <div class="card mb-3">
     <div class="card-body py-2">
         <!-- Вкладки — основные фильтры списка; поиск идёт внутри текущей вкладки.

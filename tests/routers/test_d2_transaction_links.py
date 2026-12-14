@@ -150,6 +150,19 @@ async def test_published_reading_links_its_transactions(client, db_session, d2_s
     # Вопрос без готовых транзакций в фильтр не попадает.
     assert "Обновить сайт фонда" not in ready
 
+    # Редактор чтения: панель «Транзакции» — справочно, те же карточки; анониму её нет.
+    editor = await client.get(f"/d2/{READING}")
+    assert editor.status_code == 200
+    page = await editor.get_data(as_text=True)
+    assert (
+        "Транзакции" in page
+        and '<span class="badge bg-secondary-lt ms-auto">0 / 2</span>' in page
+    )
+    assert (
+        f'/sign_tools/{first.hash}" class="tname">tx 1</a>' in page
+        and "Готова к отправке" in page
+    )
+
     # Правка опубликованного чтения: вторая ссылка ушла из текста — отвязали, первую не трогали.
     response = await _save(client, d2_stand, f"<p>/sign_tools/{first.hash}</p>", ACTIVE)
     assert response.status_code == 302
