@@ -1,7 +1,7 @@
 {% extends 'tabler_base.html' %}
 
 {% block page_title %}All transactions{% endblock %}
-{% block head_scripts %}<link rel="stylesheet" href="/static/css/sign_all.css?20261213-3">{% endblock %}
+{% block head_scripts %}<link rel="stylesheet" href="/static/css/sign_all.css?20261213-4">{% endblock %}
 
 {% macro account(address) %}
 <a class="tx-address" href="https://viewer.eurmtl.me/account/{{ address }}" target="_blank" title="{{ address }}">{{ address[:5] }}…{{ address[-5:] }}</a>
@@ -9,6 +9,7 @@
 
 {% block content %}
 {% set states = {0: ('New', 'blue', 'clock'), 1: ('Pending', 'yellow', 'send'), 2: ('Sent', 'green', 'check'), 3: ('Cancelled', 'secondary', 'x')} %}
+{% set my_states = {'pending': ('Your signature is pending', 'warning', 'point'), 'signed': ('You have signed', 'success', 'check'), 'optional': ('Your signature is optional', 'info', 'info-circle'), 'not_signer': ('You are not a signer', 'secondary', 'user-x')} %}
 {% set list_url = url_for('sign_tools.start_show_all_transactions') %}
 <div class="tx-list">
     <div class="tx-toolbar">
@@ -38,10 +39,16 @@
                     {% endfor %}
                 </select>
             </div>
-            <label class="form-check mb-2">
-                <input class="form-check-input" type="checkbox" name="my_transactions"{% if filters.my_transactions %} checked{% endif %}>
-                <span class="form-check-label">My transactions</span>
-            </label>
+            <div class="d-flex gap-3 tx-checks">
+                <label class="form-check mb-2">
+                    <input class="form-check-input" type="checkbox" name="my_transactions"{% if filters.my_transactions %} checked{% endif %}>
+                    <span class="form-check-label">My transactions</span>
+                </label>
+                <label class="form-check mb-2">
+                    <input class="form-check-input" type="checkbox" name="awaiting"{% if filters.awaiting %} checked{% endif %}>
+                    <span class="form-check-label">Awaiting my signature</span>
+                </label>
+            </div>
             <div class="d-flex gap-2">
                 <button class="btn btn-primary flex-fill" type="submit">Apply</button>
                 <a class="btn flex-fill" href="{{ list_url }}">Reset</a>
@@ -69,7 +76,13 @@
     {% for tx in transactions %}
     <article class="tx-item">
         <div class="tx-info">
-            <a class="tx-title" href="{{ url_for('sign_tools.show_transaction', tr_hash=tx.hash) }}">{{ tx.description or tx.hash }}</a>
+            <div class="tx-heading">
+                <a class="tx-title" href="{{ url_for('sign_tools.show_transaction', tr_hash=tx.hash) }}">{{ tx.description or tx.hash }}</a>
+                {% if tx.my_signature and tx.my_signature.status != 'not_signer' %}
+                {% set title, color, icon = my_states[tx.my_signature.status] %}
+                <span class="badge tx-my bg-{{ color }}-lt"><i class="ti ti-{{ icon }} me-1"></i>{{ title }}</span>
+                {% endif %}
+            </div>
             <div class="tx-meta text-secondary">
                 <time datetime="{{ tx.add_dt.isoformat() }}">{{ tx.add_dt.strftime('%Y-%m-%d %H:%M') }}</time>
                 <span title="{{ tx.hash }}">{{ tx.hash[:8] }}…</span>

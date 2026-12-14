@@ -7,13 +7,14 @@
 <div aria-hidden="true"><img src="https://mc.yandex.ru/watch/95900394" referrerpolicy="no-referrer-when-downgrade" style="position:absolute; left:-9999px;" alt=""></div>
 {% endblock %}
 
-{% block head_scripts %}<link rel="stylesheet" href="/static/css/sign_tools.css?20261213">{% endblock %}
+{% block head_scripts %}<link rel="stylesheet" href="/static/css/sign_tools.css?20261213-2">{% endblock %}
 
 {% block content %}
 {% set progress = namespace(ready=signers_table|length > 0) %}
 {% for record in signers_table %}
     {% if record.has_votes|int < record.threshold|int %}{% set progress.ready = false %}{% endif %}
 {% endfor %}
+{% set my_states = {'pending': ('Your signature is pending', 'warning', 'point'), 'signed': ('You have signed', 'success', 'check'), 'optional': ('Your signature is optional', 'info', 'info-circle'), 'not_signer': ('You are not a signer', 'secondary', 'user-x')} %}
 <div class="review-head mb-4">
     <code class="text-break">{{ tx_hash }}</code>
     <div class="d-flex gap-2 flex-wrap">
@@ -33,6 +34,16 @@
         <a href="/lab?import={{ tx_hash }}" class="btn mt-3">Edit XDR in Lab</a>
     </main>
     <aside class="sign-side">
+        {% if my_signature and not publish_state[0] %}
+        {% set title, color, icon = my_states[my_signature.status] %}
+        <div class="my-signature bg-{{ color }}-lt" role="status">
+            <div><i class="ti ti-{{ icon }} me-2"></i><strong>{{ title }}{% if my_signature.keys_total > 1 %} · {{ my_signature.keys_signed }} of {{ my_signature.keys_total }} keys{% endif %}</strong></div>
+            {% if my_signature.status != 'not_signer' %}<div class="text-secondary">Your weight: {{ my_signature.weight }}</div>{% endif %}
+            {% for public_key, weight in my_signature.waiting if my_signature.keys_total > 1 %}
+            <div class="text-secondary">Waiting for <a href="https://viewer.eurmtl.me/account/{{ public_key }}" title="{{ public_key }}">{{ public_key[:5] }}…{{ public_key[-5:] }}</a> · {{ weight }}</div>
+            {% endfor %}
+        </div>
+        {% endif %}
         <h3 class="card-title">Signature weight</h3>
         {% for record in signers_table %}
         {% set target = record.threshold|int %}
@@ -54,8 +65,9 @@
         <a class="btn w-100" href="https://viewer.eurmtl.me/transaction/{{ tx_hash }}">View in Explorer ↗</a>
         {% else %}
         <div class="mb-2 fw-bold">{{ 'Ready to send' if progress.ready else 'Collecting signatures' }}</div>
+        {% set signed_by_me = my_signature is mapping and my_signature.status == 'signed' %}
         <div class="d-grid gap-2 sign-actions">
-            <button class="btn {{ 'btn-primary' if not progress.ready }}" data-bs-toggle="modal" data-bs-target="#signModal">Sign transaction</button>
+            <button class="btn {{ 'btn-primary' if not progress.ready and not signed_by_me }}" data-bs-toggle="modal" data-bs-target="#signModal">Sign transaction</button>
             <a href="?send" class="btn {{ 'btn-primary order-first' if progress.ready else 'btn-ghost-secondary' }}">Send to Stellar</a>
         </div>
         {% endif %}

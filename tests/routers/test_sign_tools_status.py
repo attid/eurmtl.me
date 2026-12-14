@@ -1,0 +1,164 @@
+import json
+import os
+
+import pytest
+from stellar_sdk import Account, Keypair, Network, TransactionBuilder
+
+from db.sql_models import Signatures, Signers, Transactions
+
+pytestmark = pytest.mark.asyncio
+
+live_only = pytest.mark.skipif(
+    not os.getenv("RUN_LIVE_TESTS"), reason="Horizon read only"
+)
+
+
+def envelope_for(key):
+    return (
+        TransactionBuilder(Account(key, 1), Network.PUBLIC_NETWORK_PASSPHRASE, 100)
+        .append_manage_data_op("next_divs_12", "930")
+        .set_timeout(3600)
+        .build()
+    )
+
+
+async def add_transaction(db_session, keys, threshold):
+    """keys — [(Keypair, weight)]; source — первый ключ."""
+    source = keys[0][0].public_key
+    envelope = envelope_for(source)
+    tx = Transactions(
+        hash=envelope.hash_hex(),
+        description="Q173 dividends",
+        body=envelope.to_xdr(),
+        source_account=source,
+        json=json.dumps(
+            {
+                source: {
+                    "threshold": threshold,
+                    "signers": [[key.public_key, weight] for key, weight in keys],
+                }
+            }
+        ),
+    )
+    db_session.add(tx)
+    await db_session.flush()
+    signers = []
+    for key, _ in keys:
+        signer = Signers(
+            username=key.public_key[:8],
+            public_key=key.public_key,
+            signature_hint=key.signature_hint().hex(),
+        )
+        db_session.add(signer)
+        signers.append(signer)
+    await db_session.commit()
+    return envelope, tx, signers
+
+
+async def add_signature(db_session, envelope, key, signer, tx):
+    envelope.sign(key)
+    db_session.add(
+        Signatures(
+            transaction_hash=tx.hash,
+            signer_id=signer.id,
+            signature_xdr=envelope.signatures[-1].to_xdr_object().to_xdr(),
+        )
+    )
+    await db_session.commit()
+
+
+async def login(client, user_id):
+    async with client.session_transaction() as session:
+        session["user_id"] = user_id
+        session["userdata"] = {"id": user_id, "username": "test"}
+
+
+async def page(client, tx):
+    response = await client.get(f"/sign_tools/{tx.hash}")
+    assert response.status_code == 200
+    return await response.get_data(as_text=True)
+
+
+@pytest.mark.live
+@live_only
+async def test_status_follows_my_signature(client, db_session):
+    keys = [Keypair.random() for _ in range(3)]
+    envelope, tx, signers = await add_transaction(
+        db_session, [(key, weight) for key, weight in zip(keys, (3, 4, 4))], 5
+    )
+    signers[0].tg_id = 12
+    await db_session.commit()
+
+    body = await page(client, tx)
+    assert "my-signature" not in body
+
+    await login(client, 12)
+    body = await page(client, tx)
+    assert "Your signature is pending" in body and "Your weight: 3" in body
+    assert "my-signature bg-warning-lt" in body
+    assert 'btn-primary" data-bs-toggle="modal"' in body
+
+    for index in (1, 2):
+        await add_signature(db_session, envelope, keys[index], signers[index], tx)
+    body = await page(client, tx)
+    assert "Your signature is optional" in body and "my-signature bg-info-lt" in body
+
+    await add_signature(db_session, envelope, keys[0], signers[0], tx)
+    body = await page(client, tx)
+    assert "You have signed" in body and "my-signature bg-success-lt" in body
+    assert "Your weight: 3" in body and "Waiting for" not in body
+
+
+@pytest.mark.live
+@live_only
+async def test_sign_button_is_secondary_once_i_signed(client, db_session):
+    keys = [Keypair.random() for _ in range(2)]
+    envelope, tx, signers = await add_transaction(
+        db_session, [(keys[0], 3), (keys[1], 10)], 10
+    )
+    signers[0].tg_id = 12
+    await db_session.commit()
+    await login(client, 12)
+
+    assert 'btn-primary" data-bs-toggle="modal"' in await page(client, tx)
+
+    await add_signature(db_session, envelope, keys[0], signers[0], tx)
+    body = await page(client, tx)
+    assert "You have signed" in body and "Collecting signatures" in body
+    assert 'btn-primary" data-bs-toggle="modal"' not in body
+    assert 'data-bs-target="#signModal">Sign transaction</button>' in body
+
+
+@pytest.mark.live
+@live_only
+async def test_status_for_user_without_keys(client, db_session):
+    key = Keypair.random()
+    _, tx, _ = await add_transaction(db_session, [(key, 1)], 1)
+    await login(client, 99)
+
+    body = await page(client, tx)
+    assert "You are not a signer" in body and "my-signature bg-secondary-lt" in body
+    assert "Your weight" not in body
+
+
+@pytest.mark.live
+@live_only
+async def test_status_names_waiting_key(client, db_session):
+    keys = [Keypair.random() for _ in range(3)]
+    envelope, tx, signers = await add_transaction(
+        db_session, [(key, weight) for key, weight in zip(keys, (3, 4, 4))], 5
+    )
+    signers[0].tg_id = signers[2].tg_id = 12
+    await db_session.commit()
+    await login(client, 12)
+
+    body = await page(client, tx)
+    assert "Your signature is pending · 0 of 2 keys" in body
+    assert "Your weight: 7" in body and body.count("Waiting for") == 2
+
+    await add_signature(db_session, envelope, keys[0], signers[0], tx)
+    body = await page(client, tx)
+    assert "Your signature is pending · 1 of 2 keys" in body
+    waiting = keys[2].public_key
+    assert body.count("Waiting for") == 1
+    assert f">{waiting[:5]}…{waiting[-5:]}</a> · 4" in body

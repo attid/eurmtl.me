@@ -406,6 +406,9 @@ async def start_show_all_transactions():
     my_transactions = request.args.get(
         "my_transactions", default=False, type=lambda v: v.lower() == "on"
     )
+    awaiting = request.args.get(
+        "awaiting", default=False, type=lambda v: v.lower() == "on"
+    )
     signer_address = request.args.get("signer_address", default="", type=str)
 
     page = request.args.get("next", default=0, type=int)
@@ -420,6 +423,8 @@ async def start_show_all_transactions():
         if my_transactions and "user_id" in session
         else None,
         "signer_address": signer_address,
+        "user_id": int(session.get("userdata", {}).get("id", 0)),
+        "awaiting": awaiting,
     }
 
     async with current_app.db_pool() as db_session:
@@ -435,10 +440,13 @@ async def start_show_all_transactions():
             source_account=source_account or None,
             signer_address=signer_address or None,
             my_transactions="on" if my_transactions else None,
+            awaiting="on" if awaiting else None,
         )
 
     filters["my_transactions"] = my_transactions
+    filters["awaiting"] = awaiting
     del filters["owner_id"]
+    del filters["user_id"]
     return await render_template(
         "tabler_sign_all.html",
         transactions=transactions[:limit],

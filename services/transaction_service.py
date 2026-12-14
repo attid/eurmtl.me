@@ -15,6 +15,7 @@ from stellar_sdk.sep import stellar_uri
 from db.sql_models import Transactions, Signers, Signatures, Alerts
 from infrastructure.repositories.transaction_repository import TransactionRepository
 from other.grist_tools import get_secretaries, load_users_from_grist
+from other.grist_cache import grist_cache
 from other.config_reader import config
 from other.telegram_tools import skynet_bot
 from other.cache_tools import async_cache_with_ttl
@@ -35,27 +36,81 @@ class ListedTransaction:
     source_account: str | None
     signature_count: int
     weights: list[tuple[str, int, int]]
+    my_signature: Dict[str, Any] | None = None
 
 
-def _account_weights(
+def _account_signers(
     sources: str | None, signed: set[str]
-) -> list[tuple[str, int, int]]:
+) -> list[tuple[str, int, int, list[tuple[str, int, bool]]]]:
+    """(source, threshold, has_votes, [(public_key, weight, signed)]) из снимка подписантов."""
     if not sources:
         return []
     try:
         return [
             (
                 address,
+                int(data["threshold"]),
                 sum(
                     int(signer[1]) for signer in data["signers"] if signer[0] in signed
                 ),
-                int(data["threshold"]),
+                [
+                    (signer[0], int(signer[1]), signer[0] in signed)
+                    for signer in data["signers"]
+                ],
             )
             for address, data in json.loads(sources).items()
         ]
     except (ValueError, TypeError, KeyError, IndexError, AttributeError):
         # Older transactions may not have a usable signer snapshot.
         return []
+
+
+def signature_status(
+    my_keys: set[str],
+    accounts: list[tuple[str, int, int, list[tuple[str, int, bool]]]],
+) -> Dict[str, Any]:
+    """Мой статус в транзакции по ключам my_keys.
+
+    accounts — (source, threshold, has_votes, [(public_key, weight, signed)]).
+    """
+    keys: Dict[str, Dict[str, Any]] = {}
+    for _, threshold, has_votes, signers in accounts:
+        for public_key, weight, signed in signers:
+            if public_key not in my_keys or weight <= 0:
+                continue
+            key = keys.setdefault(
+                public_key, {"weight": weight, "signed": signed, "wanted": False}
+            )
+            key["wanted"] = key["wanted"] or (not signed and has_votes < threshold)
+
+    waiting = sorted(
+        public_key
+        for public_key, key in keys.items()
+        if not key["signed"] and key["wanted"]
+    )
+    if waiting:
+        status = "pending"
+    elif keys and all(key["signed"] for key in keys.values()):
+        status = "signed"
+    elif keys:
+        status = "optional"
+    else:
+        status = "not_signer"
+    return {
+        "status": status,
+        "weight": sum(key["weight"] for key in keys.values()),
+        "keys_total": len(keys),
+        "keys_signed": sum(key["signed"] for key in keys.values()),
+        "waiting": [(public_key, keys[public_key]["weight"]) for public_key in waiting],
+    }
+
+
+def _is_user(value: Any, user_id: int) -> bool:
+    """telegram_id из Grist или tg_id из t_signers принадлежит пользователю."""
+    try:
+        return int(value) == int(user_id)
+    except (TypeError, ValueError):
+        return False
 
 
 class TransactionService:
@@ -68,6 +123,21 @@ class TransactionService:
             return await self.repo.get_by_hash(tr_hash)
         else:
             return await self.repo.get_by_uuid(tr_hash)
+
+    async def my_signer_keys(self, user_id: int) -> set[str]:
+        """Публичные ключи пользователя: t_signers по tg_id и EURMTL_users по telegram_id."""
+        if not user_id or int(user_id) <= 0:
+            return set()
+        keys = {
+            signer.public_key
+            for signer in await self.repo.get_signers_by_tg_id(user_id)
+        }
+        for record in grist_cache.get_table_data("EURMTL_users"):
+            if record.get("account_id") and _is_user(
+                record.get("telegram_id"), user_id
+            ):
+                keys.add(record["account_id"])
+        return keys
 
     async def get_transaction_details(
         self, tr_hash: str, user_id: int
@@ -131,7 +201,23 @@ class TransactionService:
         signers_table = []
         bad_signers = []
         signatures_list = []  # For display
-        current_tg_id = user_id if user_id and user_id > 0 else None
+        # Мои ключи среди подписантов — то же правило, что в my_signer_keys,
+        # но по уже загруженным подписантам, без обратного поиска.
+        my_keys = (
+            {
+                public_key
+                for public_key in all_public_keys
+                if _is_user(
+                    getattr(user_map.get(public_key), "telegram_id", None), user_id
+                )
+                or _is_user(
+                    getattr(signer_map_by_public_key.get(public_key), "tg_id", None),
+                    user_id,
+                )
+            }
+            if user_id > 0
+            else set()
+        )
 
         # Process signers and thresholds
         for address in json_transaction:
@@ -147,7 +233,6 @@ class TransactionService:
                 weight = signer[1]
 
                 signature = signature_map_by_public_key.get(public_key)
-                db_signer = signer_map_by_public_key.get(public_key)
 
                 signature_dt = latest_signature_dates.get(public_key)
                 signature_source_dt = latest_source_signature_dates.get(
@@ -156,14 +241,7 @@ class TransactionService:
 
                 user = user_map.get(public_key)
                 username = user.username if user else None
-                user_tg_id = user.telegram_id if user else None
-                if user_tg_id is None and db_signer and db_signer.tg_id:
-                    user_tg_id = db_signer.tg_id
-                is_current_user = bool(
-                    current_tg_id is not None
-                    and user_tg_id is not None
-                    and int(user_tg_id) == int(current_tg_id)
-                )
+                is_current_user = public_key in my_keys
 
                 signature_days_any = (
                     (datetime.now() - signature_dt).days if signature_dt else None
@@ -252,6 +330,27 @@ class TransactionService:
 
         publish_state = await check_publish_state(transaction.hash)
 
+        # Статус моей подписи для залогиненного пользователя
+        my_signature = (
+            signature_status(
+                my_keys,
+                [
+                    (
+                        record["sources"],
+                        record["threshold"],
+                        record["has_votes"],
+                        [
+                            (signer[0], signer[3], bool(signer[4]))
+                            for signer in record["signers"]
+                        ],
+                    )
+                    for record in signers_table
+                ],
+            )
+            if user_id > 0
+            else None
+        )
+
         return {
             "transaction": transaction,
             "tx_description": transaction.description,
@@ -262,6 +361,7 @@ class TransactionService:
             "bad_signers": set(bad_signers),
             "signatures": signatures_list,
             "signers_table": signers_table,
+            "my_signature": my_signature,
             "alert": alert,
             "tx_full": transaction_env.to_xdr(),  # With added signatures
             "admin_weight": admin_weight,
@@ -444,19 +544,32 @@ class TransactionService:
     async def search_transactions(
         self, filters: Dict[str, Any], limit: int, offset: int
     ) -> list[ListedTransaction]:
+        my_keys = await self.my_signer_keys(filters.get("user_id") or 0)
+        awaiting = bool(filters.get("awaiting")) and bool(my_keys)
         rows = await self.repo.search_transactions(
             search_text=filters.get("text", ""),
             status=filters.get("status", -1),
             source_account=filters.get("source_account", ""),
             owner_id=filters.get("owner_id"),
             signer_address=filters.get("signer_address", ""),
-            offset=offset,
-            limit=limit,
+            offset=None if awaiting else offset,
+            limit=None if awaiting else limit,
+            awaiting_keys=sorted(my_keys) if awaiting else None,
         )
         signed = await self.repo.visible_signers_for_page([row.hash for row in rows])
         result = []
         for row in rows:
-            keys = signed.get(row.hash, set())
+            accounts = _account_signers(row.sources, signed.get(row.hash, set()))
+            # Для отправленных и отменённых «ждёт мою подпись» уже не имеет смысла.
+            my_signature = (
+                signature_status(my_keys, accounts)
+                if my_keys and row.state not in (2, 3)
+                else None
+            )
+            if awaiting and (
+                my_signature is None or my_signature["status"] != "pending"
+            ):
+                continue
             result.append(
                 ListedTransaction(
                     hash=row.hash,
@@ -464,11 +577,16 @@ class TransactionService:
                     add_dt=row.add_dt,
                     state=row.state,
                     source_account=row.source_account,
-                    signature_count=len(keys),
-                    weights=_account_weights(row.sources, keys),
+                    signature_count=len(signed.get(row.hash, set())),
+                    weights=[
+                        (address, has_votes, threshold)
+                        for address, threshold, has_votes, _ in accounts
+                    ],
+                    my_signature=my_signature,
                 )
             )
-        return result
+        # Кандидаты по ключу отобраны в SQL, точный статус — здесь, поэтому страницы режем тут.
+        return result[offset : offset + limit] if awaiting else result
 
     @async_cache_with_ttl(
         ttl_seconds=7 * 24 * 60 * 60, maxsize=30
