@@ -8,7 +8,7 @@
 {% endmacro %}
 
 {% block content %}
-{% set states = {0: ('New', 'blue', 'clock'), 1: ('Pending', 'yellow', 'send'), 2: ('Sent', 'green', 'check'), 3: ('Cancelled', 'secondary', 'x')} %}
+{% set states = {0: ('New', 'blue', 'clock'), 1: ('Pending', 'yellow', 'send'), 2: ('Sent', 'green', 'check'), 3: ('Cancelled', 'secondary', 'x'), 10: ('Failed', 'red', 'alert-triangle')} %}
 {% set my_states = {'pending': ('Your signature is pending', 'warning', 'point'), 'signed': ('You have signed', 'success', 'check'), 'optional': ('Your signature is optional', 'info', 'info-circle'), 'not_signer': ('You are not a signer', 'secondary', 'user-x')} %}
 {% set list_url = url_for('sign_tools.start_show_all_transactions') %}
 <div class="tx-list">

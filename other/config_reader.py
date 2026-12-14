@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     grist_token: SecretStr
     rely_grist_token: SecretStr = SecretStr("")
     grist_income: str
+    # Накопление событий перед фоновой актуализацией пометок в тексте чтения D2.
+    d2_marks_debounce: float = 30.0
     telegram_api_url: str | None = None
     telegram_login_client_id: str = ""
     telegram_login_client_secret: SecretStr = SecretStr("")

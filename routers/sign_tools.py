@@ -372,6 +372,10 @@ async def show_transaction(tr_hash):
             await flash("Signatures shuffled", "good")
 
         result = await submit_transaction(transaction_env)
+        if result.state == SENT and transaction.d2_uuid:
+            from services.d2_marks import schedule_refresh
+
+            schedule_refresh(transaction.d2_uuid)
         link = Markup(
             f' <a href="https://viewer.eurmtl.me/transaction/{result.tx_hash}" target="_blank">View in Explorer</a>'
         )

@@ -170,7 +170,7 @@ class TransactionRepository:
             # Снимок подписантов хранится текстом, поэтому достаточно подстроки с ключом.
             # Точный статус считается в сервисе, там же режутся страницы.
             query = query.filter(
-                Transactions.state.notin_([2, 3]),
+                Transactions.state.notin_([2, 3, 10]),
                 or_(*[Transactions.json.like(f"%{key}%") for key in awaiting_keys]),
             )
 

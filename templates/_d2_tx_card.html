@@ -1,7 +1,7 @@
 {# Карточка транзакции чтения D2 — общая для списка вопросов и редактора.
    t: {hash, description, state, weights: [(source, has, threshold)], reached, ready, my_signature}. #}
 {% macro tx_card(t) %}
-{% set kind = 'sent' if t.state == 2 else 'cancelled' if t.state == 3 else 'ready' if t.ready else 'wait' %}
+{% set kind = 'sent' if t.state == 2 else 'cancelled' if t.state in (3, 10) else 'ready' if t.ready else 'wait' %}
 <details class="tx tx-{{ kind }}">
     <summary class="txmain">
         <span class="txicon"><i class="ti ti-{{ 'check' if kind != 'wait' else 'clock' }}"></i></span>
@@ -10,6 +10,7 @@
             <span class="txmeta">
                 {% if t.state == 2 %}<span class="published">Опубликована</span>
                 {% elif t.state == 3 %}<span>Отменена</span>
+                {% elif t.state == 10 %}<span>Не исполнена</span>
                 {% elif t.ready %}<span class="published">Готова к отправке</span>
                 {% else %}<span>Сбор подписей</span>{% endif %}
                 {% if t.my_signature and t.my_signature.status != 'not_signer' and t.state not in (2, 3) %}
