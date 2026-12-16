@@ -4,6 +4,20 @@
 Регрессия инцидента 2026-10-15: cmd_d2_copy рендерил d2_form.html без
 readings_total (500 с 224dd15, фикс 38e0864) — контракт «каждый рендер
 d2_form передаёт readings_total и workspace context» закреплён тестом.
+
+Известная порядковая зависимость (решение владельца 2026-12-16: оставить
+как есть, здесь только заметка на случай, если наткнёмся): если в одном
+запуске pytest перед этим файлом выполнить
+tests/routers/test_reading_autostatus.py, падают 3 теста —
+test_copy_renders_form_with_readings_and_workspace,
+test_template_from_saves_question_body_and_title,
+test_template_from_empty_title_falls_back_to_question_title:
+/d2/copy и /d2/template/from отвечают 404 «Decision not exist =(»,
+post_data не вызывается. Файл отдельно и just test / just check (файлы идут
+по алфавиту, reading_autostatus — после) зелёные; воспроизводится и на
+коммите до 4acfc4b, с правкой переключателя не связано. Предположительно
+между файлами остаётся горячим кеш таблиц вопросов (question_tables_cache),
+и поиск по UUID не видит подменённых строк — причина не разбиралась.
 """
 
 import pytest
