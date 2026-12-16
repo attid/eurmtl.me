@@ -10,7 +10,7 @@ import json
 import re
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, select
 from sqlalchemy_firebird_async.firebird_driver import AsyncFirebirdDialect
 from stellar_sdk import Account, Keypair, Network, TransactionBuilder
 
@@ -154,15 +154,21 @@ def _cast_overflows(sql: str, params: dict) -> list[str]:
     ]
 
 
-async def _statuses(db_session, keys: list[str]) -> tuple[dict, list]:
-    """Статусы по ключам и ORM-выражения, выполненные ради них: запросы идут
-    в настоящую базу, событие сессии их только видит."""
+def _recording(db_session) -> list:
+    """Список ORM-выражений, выполненных через сессию: запросы идут в настоящую
+    базу, событие сессии их только видит."""
     executed = []
     event.listen(
         db_session.sync_session,
         "do_orm_execute",
         lambda state: executed.append(state.statement),
     )
+    return executed
+
+
+async def _statuses(db_session, keys: list[str]) -> tuple[dict, list]:
+    """Статусы по ключам и ORM-выражения, выполненные ради них."""
+    executed = _recording(db_session)
     statuses = await TransactionService(db_session).transactions_by_keys(keys)
     return statuses, executed
 
@@ -202,6 +208,40 @@ async def test_marks_lookup_without_keys_runs_no_query(db_session, keys):
     statuses, executed = await _statuses(db_session, keys)
 
     assert statuses == {} and executed == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "keys, branches",
+    [
+        ([HASH], ["hash"]),  # полный хеш — только ветка hash
+        ([UUID], ["uuid"]),  # uuid — только ветка uuid
+        ([HASH, UUID], ["hash", "uuid"]),
+    ],
+)
+async def test_link_reading_casts_each_key_to_its_own_column(
+    db_session, keys, branches
+):
+    """Привязка транзакций к чтению после сохранения ищет их тем же запросом по ключам
+    ссылки и на Firebird падала так же (EURMTL_ME-28) — только молча: сбой привязки
+    логируется, транзакции чтения оставались непривязанными. Проверка та же: под
+    Firebird длина каждого параметра в пределах его CAST, пустой ветки в запросе нет."""
+    db_session.add(Transactions(hash=HASH, uuid=UUID, description="Q706", body="x"))
+    await db_session.commit()
+    body = " ".join(f"https://eurmtl.me/sign_tools/{key}" for key in keys)
+    executed = _recording(db_session)
+
+    bound = await TransactionService(db_session).link_reading_transactions(
+        READING, body
+    )
+
+    assert bound == {HASH}  # транзакция найдена любым из написаний
+    (lookup,) = [s for s in executed if "FROM t_transactions" in str(s)]
+    sql, params = _firebird_sql(lookup)
+    assert _cast_overflows(sql, params) == []
+    assert re.findall(r"t_transactions\.(\w+) IN \(", sql) == branches
+    linked = await db_session.execute(select(Transactions.hash, Transactions.d2_uuid))
+    assert dict(linked.all()) == {HASH: READING}
 
 
 # --- стенд --------------------------------------------------------------------------

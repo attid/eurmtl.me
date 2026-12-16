@@ -135,11 +135,18 @@ class TransactionService:
         пропавшие из текста отвязываются, остальные не трогаются.
         """
         keys = set(SIGN_TOOLS_LINK.findall(body or ""))
+        # Как в transactions_by_keys: Firebird приводит параметр к длине колонки,
+        # поэтому хеш — только в hash IN, uuid — только в uuid IN.
+        hash_keys = [key for key in keys if len(key) != 32]
+        uuid_keys = [key for key in keys if len(key) != 64]
+        conditions = []
+        if hash_keys:
+            conditions.append(Transactions.hash.in_(hash_keys))
+        if uuid_keys:
+            conditions.append(Transactions.uuid.in_(uuid_keys))
         rows = (
             await self.session.execute(
-                select(Transactions.hash).where(
-                    or_(Transactions.hash.in_(keys), Transactions.uuid.in_(keys))
-                )
+                select(Transactions.hash).where(or_(*conditions))
             )
             if keys
             else []
