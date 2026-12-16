@@ -50,7 +50,9 @@
                         <div id="d2-mode-block" class="{{ 'd-none' if not mode_on }}">
                             <input type="hidden" name="as_draft" id="d2-as-draft" value="{{ 'on' if mode_on }}">
                             <input type="hidden" name="publish" id="d2-publish-flag" value="">
-                            <div class="btn-group" role="group" aria-label="Что сделать по кнопке сохранения">
+                            {# d-inline-flex flex-wrap: на узком экране «Публикация в Telegram» переносится
+                               на новую строку, а не вылезает за отступ подвала. #}
+                            <div class="btn-group d-inline-flex flex-wrap" role="group" aria-label="Что сделать по кнопке сохранения">
                                 <button type="button" class="btn btn-outline-secondary{{ ' active' if mode_on }}" id="d2-mode-0" onclick="d2Mode(0)" {% if disable_fields %}disabled{% endif %}>Черновик</button><button type="button" class="btn btn-outline-secondary" id="d2-mode-1" onclick="d2Mode(1)" {% if disable_fields %}disabled{% endif %}>Публикация в Telegram</button>
                             </div>
                             <div class="small text-secondary mt-2" id="d2-mode-hint">{% if is_new %}Сохранится как черновик, в Telegram ничего не уйдёт{% elif is_draft %}Изменения сохранятся только в Grist{% endif %}</div>
