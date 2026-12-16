@@ -1,0 +1,249 @@
+/* Тёмная тема сайта — палитра Graphite (решение владельца 2026-12-16; макет B
+   из треда thr_356azkh7ep — источник цветов). Переопределяет переменные Tabler
+   и вшитые светлые цвета только при data-bs-theme="dark" на <body>: светлая
+   тема не меняется. Загружается после tabler.min.css (templates/tabler_base.html).
+
+   Селектором body[data-bs-theme=dark] [data-bs-theme=light] не пользуемся:
+   Tabler им возвращает светлые значения принудительно «светлым» поддеревьям
+   (меню пользователя в шапке) — у него специфичность выше, чем у наших правил. */
+
+/* 1. Палитра на переменных Tabler. */
+body[data-bs-theme=dark] {
+  color-scheme: dark;
+
+  /* Четыре уровня поверхности: страница, карточка, вложенная панель, поле. */
+  --tblr-body-bg: #111214;
+  --tblr-body-bg-rgb: 17, 18, 20;
+  --tblr-bg-surface: #212328;
+  --tblr-bg-surface-dark: #111214;
+  --tblr-bg-surface-secondary: #2e3138;
+  --tblr-bg-surface-tertiary: #111214;
+  --tblr-bg-forms: #16181c;
+  --tblr-active-bg: #2e3138;
+  --tblr-secondary-bg: #2e3138;
+  --tblr-secondary-bg-rgb: 46, 49, 56;
+  --tblr-tertiary-bg: #1a1c21;
+  --tblr-tertiary-bg-rgb: 26, 28, 33;
+
+  /* Текст: основной и второстепенный. */
+  --tblr-body-color: #f0f1f4;
+  --tblr-body-color-rgb: 240, 241, 244;
+  --tblr-emphasis-color: #ffffff;
+  --tblr-emphasis-color-rgb: 255, 255, 255;
+  --tblr-secondary-color: #bcbec8;
+  --tblr-secondary-color-rgb: 188, 190, 200;
+  --tblr-tertiary-color: #9a9eab;
+  --tblr-tertiary-color-rgb: 154, 158, 171;
+  --tblr-muted: #9a9eab;
+  --tblr-heading-color: inherit;
+
+  /* Границы: заметные на карточке и panels, поля — ещё заметнее. */
+  --tblr-border-color: #454952;
+  --tblr-border-color-translucent: rgba(158, 193, 255, 0.16);
+  --tblr-border-dark-color: #646a76;
+  --tblr-border-color-active: #9ec1ff;
+
+  /* Акцент (ссылки, текст) и заливка главной кнопки — разные цвета, как в макете. */
+  --tblr-primary: #2568cc;
+  --tblr-primary-rgb: 37, 104, 204;
+  --tblr-link-color: #9ec1ff;
+  --tblr-link-color-rgb: 158, 193, 255;
+  --tblr-link-hover-color: #c4daff;
+  --tblr-link-hover-color-rgb: 196, 218, 255;
+  --tblr-primary-text-emphasis: #9ec1ff;
+  --tblr-secondary-text-emphasis: #bcbec8;
+  --tblr-success-text-emphasis: #83dca5;
+  --tblr-info-text-emphasis: #9ecaff;
+  --tblr-warning-text-emphasis: #f5c778;
+  --tblr-danger-text-emphasis: #ff9ba7;
+  --tblr-light-text-emphasis: #f0f1f4;
+  --tblr-dark-text-emphasis: #bcbec8;
+
+  /* Статусы: фон-подложка и рамка под тот же текст. */
+  --tblr-primary-bg-subtle: #293c58;
+  --tblr-secondary-bg-subtle: #272a30;
+  --tblr-success-bg-subtle: #19392d;
+  --tblr-info-bg-subtle: #243b59;
+  --tblr-warning-bg-subtle: #40341e;
+  --tblr-danger-bg-subtle: #44252d;
+  --tblr-light-bg-subtle: #212328;
+  --tblr-dark-bg-subtle: #16181c;
+  --tblr-primary-border-subtle: #344b70;
+  --tblr-secondary-border-subtle: #454952;
+  --tblr-success-border-subtle: #2a6b4e;
+  --tblr-info-border-subtle: #345a85;
+  --tblr-warning-border-subtle: #6b5530;
+  --tblr-danger-border-subtle: #74404a;
+  --tblr-light-border-subtle: #454952;
+  --tblr-dark-border-subtle: #212328;
+
+  /* Светлые подложки (badge/dropdown -lt). */
+  --tblr-primary-lt: #293c58;
+  --tblr-primary-lt-rgb: 41, 60, 88;
+  --tblr-secondary-lt: #272a30;
+  --tblr-secondary-lt-rgb: 39, 42, 48;
+  --tblr-success-lt: #19392d;
+  --tblr-success-lt-rgb: 25, 57, 45;
+  --tblr-info-lt: #243b59;
+  --tblr-info-lt-rgb: 36, 59, 89;
+  --tblr-warning-lt: #40341e;
+  --tblr-warning-lt-rgb: 64, 52, 30;
+  --tblr-danger-lt: #44252d;
+  --tblr-danger-lt-rgb: 68, 37, 45;
+  --tblr-light-lt: #2e3138;
+  --tblr-light-lt-rgb: 46, 49, 56;
+  --tblr-dark-lt: #16181c;
+  --tblr-dark-lt-rgb: 22, 24, 28;
+  --tblr-muted-lt: #272a30;
+  --tblr-muted-lt-rgb: 39, 42, 48;
+  --tblr-blue-lt: #293c58;
+  --tblr-blue-lt-rgb: 41, 60, 88;
+  --tblr-azure-lt: #1f3348;
+  --tblr-azure-lt-rgb: 31, 51, 72;
+  --tblr-green-lt: #19392d;
+  --tblr-green-lt-rgb: 25, 57, 45;
+  --tblr-red-lt: #44252d;
+  --tblr-red-lt-rgb: 68, 37, 45;
+  --tblr-orange-lt: #40341e;
+  --tblr-orange-lt-rgb: 64, 52, 30;
+  --tblr-yellow-lt: #3d361f;
+  --tblr-yellow-lt-rgb: 61, 54, 31;
+
+  /* Прочее. */
+  --tblr-code-bg: #272a30;
+  --tblr-code-color: var(--tblr-body-color);
+  --tblr-btn-color: #111214;
+  --tblr-form-valid-color: #83dca5;
+  --tblr-form-valid-border-color: #83dca5;
+  --tblr-form-invalid-color: #ff9ba7;
+  --tblr-form-invalid-border-color: #ff9ba7;
+}
+
+/* 2. Утилиты Tabler берут базовые «светлые» цвета напрямую — в тёмной теме
+   текст и badge получают читаемые оттенки. */
+body[data-bs-theme=dark] .text-secondary,
+body[data-bs-theme=dark] .text-muted { color: var(--tblr-secondary-color) !important; }
+body[data-bs-theme=dark] .text-primary,
+body[data-bs-theme=dark] .link-primary { color: var(--tblr-primary-text-emphasis) !important; }
+body[data-bs-theme=dark] .text-success { color: var(--tblr-success-text-emphasis) !important; }
+body[data-bs-theme=dark] .text-info { color: var(--tblr-info-text-emphasis) !important; }
+body[data-bs-theme=dark] .text-warning { color: var(--tblr-warning-text-emphasis) !important; }
+body[data-bs-theme=dark] .text-danger { color: var(--tblr-danger-text-emphasis) !important; }
+body[data-bs-theme=dark] .bg-primary-lt { color: var(--tblr-primary-text-emphasis) !important; }
+body[data-bs-theme=dark] .bg-secondary-lt { color: var(--tblr-secondary-text-emphasis) !important; }
+body[data-bs-theme=dark] .bg-success-lt { color: var(--tblr-success-text-emphasis) !important; }
+body[data-bs-theme=dark] .bg-info-lt { color: var(--tblr-info-text-emphasis) !important; }
+body[data-bs-theme=dark] .bg-warning-lt { color: var(--tblr-warning-text-emphasis) !important; }
+body[data-bs-theme=dark] .bg-danger-lt { color: var(--tblr-danger-text-emphasis) !important; }
+body[data-bs-theme=dark] .bg-light-lt { color: var(--tblr-light-text-emphasis) !important; }
+body[data-bs-theme=dark] .bg-blue-lt { color: var(--tblr-primary-text-emphasis) !important; }
+body[data-bs-theme=dark] .bg-green-lt { color: var(--tblr-success-text-emphasis) !important; }
+
+/* Серые кнопки: текст второстепенного уровня, заливка — вложенная панель. */
+body[data-bs-theme=dark] .btn-secondary {
+  --tblr-btn-color: #f0f1f4;
+  --tblr-btn-bg: #2e3138;
+  --tblr-btn-border-color: #454952;
+  --tblr-btn-hover-color: #ffffff;
+  --tblr-btn-hover-bg: #3d4048;
+  --tblr-btn-hover-border-color: #646a76;
+  --tblr-btn-active-color: #ffffff;
+  --tblr-btn-active-bg: #3d4048;
+  --tblr-btn-active-border-color: #646a76;
+  --tblr-btn-disabled-color: #f0f1f4;
+  --tblr-btn-disabled-bg: #2e3138;
+  --tblr-btn-disabled-border-color: #454952;
+}
+body[data-bs-theme=dark] .btn-outline-secondary {
+  --tblr-btn-color: #bcbec8;
+  --tblr-btn-border-color: #646a76;
+  --tblr-btn-hover-color: #f0f1f4;
+  --tblr-btn-hover-bg: #2e3138;
+  --tblr-btn-hover-border-color: #646a76;
+  --tblr-btn-active-color: #f0f1f4;
+  --tblr-btn-active-bg: #3d4048;
+  --tblr-btn-active-border-color: #646a76;
+}
+/* Выбранный сегмент переключателя (как в макете: #344b70 / #d4e5ff). */
+body[data-bs-theme=dark] .btn-outline-secondary.active {
+  --tblr-btn-active-color: #d4e5ff;
+  --tblr-btn-active-bg: #344b70;
+  --tblr-btn-active-border-color: #344b70;
+}
+
+/* 3. Шапка сайта: светлая тема — прежний фиолетовый, тёмная — как в макете. */
+.site-header { background-color: #7952b3; }
+body[data-bs-theme=dark] .site-header { background-color: #493667; }
+
+/* Полоса вокруг «коробки» страницы (layout-boxed) в Tabler вшита синеватой. */
+@media (min-width: 768px) {
+  body[data-bs-theme=dark].layout-boxed {
+    background: #0b0c0e linear-gradient(to right, rgba(255, 255, 255, 0.06), transparent) fixed;
+  }
+}
+
+/* 4. Редактор Quill в тёмной теме: иконки, дропдауны, всплывающие окна, активное
+   форматирование — вшитые светлые цвета quill2.snow.css и инлайн-стилей шаблонов. */
+body[data-bs-theme=dark] .ql-toolbar.ql-snow,
+body[data-bs-theme=dark] .ql-container.ql-snow,
+body[data-bs-theme=dark] .ql-container.ql-snow.ql-border { border-color: var(--tblr-border-color); }
+body[data-bs-theme=dark] .ql-toolbar.ql-snow .ql-stroke,
+body[data-bs-theme=dark] .ql-snow .ql-stroke { stroke: #d5d7e0; }
+body[data-bs-theme=dark] .ql-toolbar.ql-snow .ql-fill,
+body[data-bs-theme=dark] .ql-snow .ql-fill,
+body[data-bs-theme=dark] .ql-toolbar.ql-snow .ql-even { fill: #d5d7e0; }
+body[data-bs-theme=dark] .ql-snow .ql-picker { color: #bcbec8; }
+body[data-bs-theme=dark] .ql-snow .ql-picker-options { background-color: #212328; border-color: #454952; color: #f0f1f4; }
+body[data-bs-theme=dark] .ql-snow .ql-picker-item:hover { background-color: #2e3138; }
+body[data-bs-theme=dark] .ql-snow .ql-picker.ql-expanded .ql-picker-label { border-color: #454952; }
+body[data-bs-theme=dark] .ql-snow .ql-tooltip { background-color: #212328; border-color: #454952; color: #f0f1f4; box-shadow: none; }
+body[data-bs-theme=dark] .ql-snow .ql-tooltip input[type=text] { background-color: #16181c; border-color: #454952; color: #f0f1f4; }
+body[data-bs-theme=dark] .ql-snow .ql-tooltip a { color: #9ec1ff; }
+body[data-bs-theme=dark] .ql-snow .ql-tooltip::before { border-bottom-color: #454952; }
+body[data-bs-theme=dark] .ql-snow .ql-tooltip[data-mode=link]::before { border-bottom-color: #454952; }
+body[data-bs-theme=dark] .ql-snow .ql-editor blockquote,
+body[data-bs-theme=dark] .ql-editor blockquote { border-left-color: #646a76; }
+body[data-bs-theme=dark] .ql-snow .ql-editor code,
+body[data-bs-theme=dark] .ql-editor code { background-color: rgba(158, 193, 255, 0.14) !important; }
+body[data-bs-theme=dark] .ql-snow .ql-editor pre.ql-syntax { background-color: #16181c; color: #f0f1f4; }
+body[data-bs-theme=dark] .ql-snow .ql-editor ul[data-checked=true] > li::before,
+body[data-bs-theme=dark] .ql-snow .ql-editor ul[data-checked=false] > li::before { color: #bcbec8; }
+body[data-bs-theme=dark] .ql-editor tg-spoiler,
+body[data-bs-theme=dark] .ql-editor .tg-spoiler { background: #646a76; }
+
+/* Наведение и активное форматирование: акцент, а не вшитый #06c. */
+body[data-bs-theme=dark] .ql-toolbar button:hover .ql-stroke,
+body[data-bs-theme=dark] .ql-toolbar button.ql-active .ql-stroke,
+body[data-bs-theme=dark] .ql-toolbar button:focus .ql-stroke,
+body[data-bs-theme=dark] .ql-toolbar button:hover .ql-fill,
+body[data-bs-theme=dark] .ql-toolbar button.ql-active .ql-fill,
+body[data-bs-theme=dark] .ql-toolbar button:focus .ql-fill { stroke: #9ec1ff; fill: #9ec1ff; }
+body[data-bs-theme=dark] .ql-toolbar button:hover,
+body[data-bs-theme=dark] .ql-toolbar button.ql-active,
+body[data-bs-theme=dark] .ql-toolbar button:focus,
+body[data-bs-theme=dark] .ql-toolbar .ql-picker-label.ql-active,
+body[data-bs-theme=dark] .ql-toolbar .ql-picker-item.ql-selected,
+body[data-bs-theme=dark] .ql-snow .ql-picker.ql-expanded .ql-picker-label,
+body[data-bs-theme=dark] .ql-toolbar button.ql-d2-spoiler:hover::after,
+body[data-bs-theme=dark] .ql-toolbar button.ql-d2-expand-quote:hover::after,
+body[data-bs-theme=dark] .ql-toolbar button.ql-d2-spoiler.ql-active::after,
+body[data-bs-theme=dark] .ql-toolbar button.ql-d2-expand-quote.ql-active::after { color: #9ec1ff; }
+body[data-bs-theme=dark] .ql-toolbar button:hover,
+body[data-bs-theme=dark] .ql-toolbar button.ql-active { background-color: #2e3138; }
+body[data-bs-theme=dark] .ql-toolbar button.ql-active { border-color: #454952; }
+/* Текстовые кнопки шаблонов (спойлер, сворачиваемая цитата) — как иконки. */
+body[data-bs-theme=dark] .ql-toolbar button.ql-d2-spoiler::after,
+body[data-bs-theme=dark] .ql-toolbar button.ql-d2-expand-quote::after { color: #d5d7e0; }
+
+/* 5. Лаба и Sign Tools: действия-ссылки вшиты в их CSS через --tblr-primary (цвет
+   заливки кнопки) — в тёмной теме это акцент, как у ссылок. */
+body[data-bs-theme=dark] #lab-add,
+body[data-bs-theme=dark] .lab-toggle:hover,
+body[data-bs-theme=dark] .lab-collapsed .lab-number,
+body[data-bs-theme=dark] .lab-choice i,
+body[data-bs-theme=dark] #operation-all .lab-choice[data-quick],
+body[data-bs-theme=dark] .tx-filters summary,
+body[data-bs-theme=dark] .tx-title::after,
+body[data-bs-theme=dark] .tx-title:hover,
+body[data-bs-theme=dark] #review-modes [aria-pressed=true] { color: #9ec1ff; }
+body[data-bs-theme=dark] .lab-collapsed .lab-number { background: rgba(158, 193, 255, 0.12); }

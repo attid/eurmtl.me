@@ -57,3 +57,20 @@
 .d2-editor-side .txbody { flex-basis: calc(100% - 47px); }
 .d2-editor-side .txright { width: 100%; justify-content: flex-end; padding-left: 47px; }
 @media (max-width: 991px) { .d2-editor-layout { grid-template-columns: 1fr; } }
+
+/* Тёмная тема (палитра Graphite, static/css/dark-theme.css): вшитые выше светлые
+   цвета карточек транзакций — второстепенный текст, статусы, адреса, трек веса. */
+body[data-bs-theme=dark] .tx:hover { border-color: #646a76; }
+body[data-bs-theme=dark] .txicon { color: #d5d7e0; }
+body[data-bs-theme=dark] .tx-sent .txicon, body[data-bs-theme=dark] .tx-ready .txicon { background: #19392d; color: #83dca5; }
+body[data-bs-theme=dark] .txmeta { color: #bcbec8; }
+body[data-bs-theme=dark] .txmeta .published, body[data-bs-theme=dark] .weight b.reached { color: #83dca5; }
+body[data-bs-theme=dark] .txmeta .mine { color: #f5c778; }
+body[data-bs-theme=dark] .txmeta .sep { color: #646a76; }
+body[data-bs-theme=dark] .tx-pill { color: #d9dde6; }
+body[data-bs-theme=dark] .extrahead { color: #bcbec8; }
+body[data-bs-theme=dark] .weight a { color: #a4c8ff; }
+body[data-bs-theme=dark] .weight b { color: #bcbec8; }
+body[data-bs-theme=dark] .track { background: #454952; }
+body[data-bs-theme=dark] .fill { background: #83dca5; }
+body[data-bs-theme=dark] .txfooter { color: #bcbec8; }

@@ -10,6 +10,8 @@
     <link href="/static/css/tabler-vendors.min.css?2" rel="stylesheet"/>
     <link href="/static/css/demo.min.css?2" rel="stylesheet"/>
     <link href="/static/css/tabler-icons.min.css?2" rel="stylesheet"/>
+    {# Тёмная тема — палитра Graphite: после Tabler, меняет только data-bs-theme="dark". #}
+    <link href="/static/css/dark-theme.css?20261216" rel="stylesheet"/>
     <!-- <link rel="stylesheet" href="/static/css/eurmtl.css?1"> -->
     <link rel="shortcut icon" type="image/x-icon" href="/static/favicon.ico"/>
     <style>
@@ -54,7 +56,7 @@
 
 
     {% block nav %}
-    <header class="navbar navbar-expand-md d-print-none" style="background: #7952b3" data-bs-theme="dark">
+    <header class="navbar navbar-expand-md d-print-none site-header" data-bs-theme="dark">
         <div class="container-xl">
             <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbar-menu"
                     aria-controls="navbar-menu" aria-expanded="false" aria-label="Toggle navigation">
