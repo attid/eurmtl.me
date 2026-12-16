@@ -7,8 +7,11 @@
 """
 
 import json
+import re
 
 import pytest
+from sqlalchemy import event
+from sqlalchemy_firebird_async.firebird_driver import AsyncFirebirdDialect
 from stellar_sdk import Account, Keypair, Network, TransactionBuilder
 
 from db.sql_models import Signers, Transactions
@@ -17,6 +20,7 @@ from other.grist_tools import MTLGrist, grist_manager
 from routers.decision import _d2_invalidate_cache
 from services import d2_marks
 from services.d2_marks import format_mark, refresh_marks
+from services.transaction_service import TransactionService
 
 pytestmark = pytest.mark.core
 
@@ -126,6 +130,78 @@ def test_marks_follow_statuses_and_keep_author_text():
         refresh_marks("<p>🟡 (35/54) без ссылки</p>", statuses)
         == "<p>🟡 (35/54) без ссылки</p>"
     )
+
+
+# --- запрос статусов ----------------------------------------------------------------
+
+
+def _firebird_sql(statement) -> tuple[str, dict]:
+    """Запрос в том виде, в каком его собирает Firebird-диалект: параметры под CAST
+    по длине колонки."""
+    compiled = statement.compile(
+        dialect=AsyncFirebirdDialect(), compile_kwargs={"render_postcompile": True}
+    )
+    return compiled.string, compiled.params
+
+
+def _cast_overflows(sql: str, params: dict) -> list[str]:
+    """CAST(:name AS VARCHAR(n)), где значение длиннее n — Firebird на таких падает
+    обрезкой строки."""
+    return [
+        f"{name}: {len(params[name])} > {size}"
+        for name, size in re.findall(r"CAST\(:(\w+) AS VARCHAR\((\d+)\)\)", sql)
+        if len(params[name]) > int(size)
+    ]
+
+
+async def _statuses(db_session, keys: list[str]) -> tuple[dict, list]:
+    """Статусы по ключам и ORM-выражения, выполненные ради них: запросы идут
+    в настоящую базу, событие сессии их только видит."""
+    executed = []
+    event.listen(
+        db_session.sync_session,
+        "do_orm_execute",
+        lambda state: executed.append(state.statement),
+    )
+    statuses = await TransactionService(db_session).transactions_by_keys(keys)
+    return statuses, executed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "keys, branches",
+    [
+        ([HASH], ["hash"]),  # полный хеш — только ветка hash
+        ([UUID], ["uuid"]),  # uuid — только ветка uuid
+        ([HASH, UUID], ["hash", "uuid"]),
+    ],
+)
+async def test_marks_lookup_casts_each_key_to_its_own_column(
+    db_session, keys, branches
+):
+    """Сохранение чтения со ссылкой по полному хешу падало в проде на Firebird
+    (EURMTL_ME-28): список ключей уходил в обе ветки запроса статусов, и хеш попадал
+    в CAST(? AS VARCHAR(32)) ветки uuid — string right truncation. SQLite длину
+    не проверяет, поэтому выполненный запрос компилируется под Firebird: длина
+    каждого параметра в пределах его CAST, пустой ветки в запросе нет."""
+    db_session.add(Transactions(hash=HASH, uuid=UUID, description="Q706", body="x"))
+    await db_session.commit()
+
+    statuses, executed = await _statuses(db_session, keys)
+
+    assert set(statuses) == {HASH, UUID}  # транзакция найдена любым из написаний
+    (lookup,) = [s for s in executed if "FROM t_transactions" in str(s)]
+    sql, params = _firebird_sql(lookup)
+    assert _cast_overflows(sql, params) == []
+    assert re.findall(r"t_transactions\.(\w+) IN \(", sql) == branches
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keys", [[], ["", ""]])
+async def test_marks_lookup_without_keys_runs_no_query(db_session, keys):
+    statuses, executed = await _statuses(db_session, keys)
+
+    assert statuses == {} and executed == []
 
 
 # --- стенд --------------------------------------------------------------------------

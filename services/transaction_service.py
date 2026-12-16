@@ -200,6 +200,16 @@ class TransactionService:
         keys = list(dict.fromkeys(key for key in keys if key))
         if not keys:
             return {}
+        # Firebird приводит параметр к длине колонки: хеш в ветке uuid (VARCHAR(32))
+        # даёт string right truncation, поэтому ключи делятся по длине, а пустая
+        # ветка в запрос не попадает.
+        hashes = [key for key in keys if len(key) != 32]
+        uuids = [key for key in keys if len(key) != 64]
+        conditions = []
+        if hashes:
+            conditions.append(Transactions.hash.in_(hashes))
+        if uuids:
+            conditions.append(Transactions.uuid.in_(uuids))
         rows = (
             await self.session.execute(
                 select(
@@ -208,7 +218,7 @@ class TransactionService:
                     Transactions.state,
                     Transactions.json,
                     Transactions.uuid,
-                ).where(or_(Transactions.hash.in_(keys), Transactions.uuid.in_(keys)))
+                ).where(or_(*conditions))
             )
         ).all()
         statuses: Dict[str, Dict[str, Any]] = {}
