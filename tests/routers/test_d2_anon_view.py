@@ -471,8 +471,8 @@ async def test_member_sees_edit_elements(client):
 @pytest.mark.asyncio
 async def test_typo_telegram_link_treated_as_draft(client):
     """Битая ссылка в ячейке (без схемы) = черновик, а не «зависшее»
-    состояние: бейдж + кнопка «Опубликовать» у секретаря, кнопки TG
-    нет ( — единый предикат публикации)."""
+    состояние: бейдж, «Сохранить черновик» и переключатель «Публикация в
+    Telegram» у секретаря, кнопки TG нет ( — единый предикат публикации)."""
     typo_uuid = "9" * 32
     questions = [
         {"id": 9, "NUMBER": 900, "TITLE": "Опечатка", "READING": 1, "ORG": "PFM"},
@@ -502,7 +502,8 @@ async def test_typo_telegram_link_treated_as_draft(client):
     assert resp.status_code == 200
     body = await resp.get_data(as_text=True)
     assert "черновик" in body
-    assert "Опубликовать" in body
+    assert ">Сохранить черновик<i" in body
+    assert ">Публикация в Telegram</button>" in body
     assert "Открыть в Telegram" not in body
 
 
@@ -550,7 +551,7 @@ async def test_telegram_link_with_query_params_still_published(client):
 @pytest.mark.asyncio
 async def test_channel_link_without_message_id_is_draft(client):
     """Ссылка на сам приватный канал (без id сообщения) — не «опубликован»:
-    бейдж черновика и «Опубликовать» у секретаря."""
+    бейдж черновика и переключатель «Публикация в Telegram» у секретаря."""
     q_uuid = "8" * 32
     questions = [
         {"id": 8, "NUMBER": 800, "TITLE": "Q", "READING": 1, "ORG": "PFM"},
@@ -580,5 +581,6 @@ async def test_channel_link_without_message_id_is_draft(client):
     assert resp.status_code == 200
     body = await resp.get_data(as_text=True)
     assert "badge bg-warning-lt ms-1" in body  # бейдж черновика
-    assert "Опубликовать" in body
+    assert ">Сохранить черновик<i" in body
+    assert ">Публикация в Telegram</button>" in body
     assert "Открыть в Telegram" not in body

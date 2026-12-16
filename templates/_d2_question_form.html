@@ -1,7 +1,8 @@
 {# Форма вопроса — общая для нового вопроса (is_new) и редактора чтения.
    Слева тема и текст, справа параметры; у редактора ещё транзакции и публикация.
-   Скрипты — внизу частичного шаблона: индикатор несохранённых изменений и
-   переключатель «сохранить новое чтение как черновик». #}
+   В подвале текста — переключатель «Черновик / Публикация в Telegram»: он решает,
+   что сделает единственная кнопка сохранения. Скрипты — внизу частичного шаблона:
+   переключатель и индикатор несохранённых изменений. #}
 {% from '_d2_tx_card.html' import tx_card %}
     <form action="{{ '/d2/add' if is_new else '' }}" method="post" id="d2-question-form">
         <div class="d2-editor-layout">
@@ -40,26 +41,29 @@
                             </div>
                         </div>
                     </div>
-                    <div class="card-footer d-flex flex-wrap align-items-center gap-2">
+                    <div class="card-footer d-flex flex-column gap-2">
+                        {# Переключатель «Черновик / Публикация в Telegram»: что сделает кнопка
+                           сохранения. По умолчанию везде «Черновик». У опубликованного чтения,
+                           пока чтение не меняют, выбора нет — скрыт (решение владельца
+                           2026-12-16; галочка «как черновик» в параметрах убрана). #}
+                        {% set mode_on = is_new or is_draft %}
+                        <div id="d2-mode-block" class="{{ 'd-none' if not mode_on }}">
+                            <input type="hidden" name="as_draft" id="d2-as-draft" value="{{ 'on' if mode_on }}">
+                            <input type="hidden" name="publish" id="d2-publish-flag" value="">
+                            <div class="btn-group" role="group" aria-label="Что сделать по кнопке сохранения">
+                                <button type="button" class="btn btn-outline-secondary{{ ' active' if mode_on }}" id="d2-mode-0" onclick="d2Mode(0)" {% if disable_fields %}disabled{% endif %}>Черновик</button><button type="button" class="btn btn-outline-secondary" id="d2-mode-1" onclick="d2Mode(1)" {% if disable_fields %}disabled{% endif %}>Публикация в Telegram</button>
+                            </div>
+                            <div class="small text-secondary mt-2" id="d2-mode-hint">{% if is_new %}Сохранится как черновик, в Telegram ничего не уйдёт{% elif is_draft %}Изменения сохранятся только в Grist{% endif %}</div>
+                        </div>
+                        <div class="d-flex flex-wrap align-items-center gap-2">
                         {# Предпросмотр: пост как он уйдёт в Telegram (шапка, подвал),
                            POST /d2/preview — та же сборка, что публикация. #}
                         <button type="button" class="btn" data-d2-preview="{{ '' if is_new else row_uuid }}" {% if disable_fields %}disabled{% endif %}>
                             <i class="ti ti-eye me-2"></i>Предпросмотр
                         </button>
-                        {% if is_new %}
-                        <button type="submit" class="btn btn-primary" {% if disable_fields %}disabled{% endif %}>
-                            Опубликовать<i class="ti ti-send ms-2"></i>
-                        </button>
-                        {% elif is_draft %}
-                        <button type="submit" class="btn btn-primary" {% if disable_fields %}disabled{% endif %}>
-                            Сохранить черновик<i class="ti ti-device-floppy ms-2"></i>
-                        </button>
-                        {% else %}
-                        <button type="submit" class="btn btn-primary" {% if disable_fields %}disabled{% endif %}>
-                            Сохранить и обновить в Telegram<i class="ti ti-brand-telegram ms-2"></i>
-                        </button>
-                        {% endif %}
+                        <button type="submit" id="d2-submit" class="btn btn-primary" {% if disable_fields %}disabled{% endif %}>{% if mode_on %}Сохранить черновик<i class="ti ti-device-floppy ms-2"></i>{% else %}Сохранить и обновить в Telegram<i class="ti ti-brand-telegram ms-2"></i>{% endif %}</button>
                         <span class="text-warning small ms-auto" id="d2-unsaved" hidden>● Есть несохранённые изменения</span>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -88,10 +92,12 @@
                         {% if readings_total > 0 %}
                         <div class="mt-3">
                             <div class="form-label mb-1">Чтение</div>
+                            {# Другое чтение = новое чтение: переключатель в подвале показывает
+                               выбор «черновик / публикация» (сбрасывается в «Черновик»). #}
                             {% for n in range(1, readings_total + 1) %}
                             <div class="form-check">
                                 <input type="radio" id="reading{{ n }}" name="reading" value="{{ n }}"
-                                       class="form-check-input" {{ 'checked' if reading == n else '' }}
+                                       class="form-check-input" {{ 'checked' if reading == n else '' }} onchange="d2Reading()"
                                        {% if disable_fields or (not is_new and links_url[n - 1]) %}disabled{% endif %}>
                                 <label for="reading{{ n }}" class="form-check-label">
                                     {{ 'Первое чтение' if n == 1 else ('Второе чтение' if n == 2 else 'Третье чтение') }}
@@ -99,22 +105,6 @@
                                 </label>
                             </div>
                             {% endfor %}
-                            {% if is_new %}
-                            <div class="form-check">
-                                <input type="checkbox" id="as_draft" name="as_draft" class="form-check-input">
-                                <label for="as_draft" class="form-check-label">Сохранить как черновик</label>
-                            </div>
-                            {% else %}
-                            {# Черновик-чтение: только когда выбрано ДРУГОЕ чтение (смена);
-                               сервер применяет лишь при реальной смене. #}
-                            <div class="form-check" id="d2-as-draft-row" style="display:none">
-                                <input type="checkbox" id="as_draft" name="as_draft" class="form-check-input" {% if disable_fields %}disabled{% endif %}>
-                                <label for="as_draft" class="form-check-label">
-                                    Сохранить новое чтение как черновик
-                                    <span class="text-secondary">(без публикации, прошлый статус не меняется)</span>
-                                </label>
-                            </div>
-                            {% endif %}
                         </div>
                         {% else %}
                         {# У орги нет чтений (readings=0): поле не показываем, всегда 1. #}
@@ -148,19 +138,16 @@
                     </div>
                 </div>
 
+                {# Публикация — только статус: черновик публикуется кнопкой сохранения с
+                   переключателем «Публикация в Telegram»; опубликованное правится ею же.
+                   Перепубликация удалённого поста — меню «…» → «Опубликовать повторно». #}
                 <div class="card mb-3">
                     <div class="card-body">
                         <h3 class="card-title">Публикация</h3>
                         {% if is_draft %}
-                        <div class="text-secondary small mb-2">Черновик — в Telegram не публиковался.</div>
-                        {% if can_publish %}
-                        <button type="submit" form="d2-publish" class="btn btn-primary w-100">Опубликовать<i class="ti ti-send ms-2"></i></button>
-                        {% endif %}
+                        <div class="text-secondary small mb-0">Черновик — в Telegram не публиковался.</div>
                         {% else %}
-                        <div class="text-success small mb-2"><i class="ti ti-check me-1"></i>Опубликовано{% if post %} · <a href="{{ post }}" target="_blank" rel="noopener">пост №{{ post.rsplit('/', 1)[-1] }}</a>{% endif %}</div>
-                        {% if can_republish %}
-                        <button type="submit" form="d2-publish" class="btn w-100">Обновить в Telegram<i class="ti ti-refresh ms-2"></i></button>
-                        {% endif %}
+                        <div class="text-success small mb-0"><i class="ti ti-check me-1"></i>Опубликовано{% if post %} · <a href="{{ post }}" target="_blank" rel="noopener">пост №{{ post.rsplit('/', 1)[-1] }}</a>{% endif %}</div>
                         {% endif %}
                     </div>
                 </div>
@@ -169,28 +156,42 @@
         </div>
     </form>
 <script>
-    // Чекбокс «черновик» виден только при выбранном ДРУГОМ чтении (смена) — только в редакторе.
-    (function () {
-        var form = document.getElementById('editor-container');
+    // Переключатель «Черновик / Публикация в Telegram»: что сделает кнопка
+    // сохранения. Положение решает скрытые поля as_draft / publish; подпись
+    // кнопки и подсказка следуют за ним и за выбранным чтением. Смена чтения
+    // сбрасывает в «Черновик»; у опубликованного чтения без смены выбора нет.
+    var d2PublishMode = 0;
+    function d2Mode(n) { d2PublishMode = n ? 1 : 0; d2Sync(); }
+    function d2Reading() { d2PublishMode = 0; d2Sync(); }
+    function d2Sync() {
+        var form = document.getElementById('d2-question-form');
         if (!form) return;
-        form = form.closest('form');
-        if (!form) return;
-        var draftRow = document.getElementById('d2-as-draft-row');
-        if (!draftRow) return;
-        function toggleDraftRow() {
-            var checked = form.querySelector('input[name="reading"]:checked');
-            var isChange = checked && checked.value !== '{{ reading }}';
-            draftRow.style.display = isChange ? '' : 'none';
-            if (!isChange) {
-                var box = document.getElementById('as_draft');
-                if (box) box.checked = false;
-            }
+        var checked = form.querySelector('input[name="reading"]:checked');
+        var changed = !!(checked && Number(checked.value) !== {{ reading }});
+        var on = {{ 'true' if is_new else 'false' }} || {% if is_new %}false{% else %}{{ 'true' if is_draft else 'false' }}{% endif %} || changed;
+        var publish = on && d2PublishMode === 1;
+        document.getElementById('d2-mode-block').className = on ? '' : 'd-none';
+        document.getElementById('d2-as-draft').value = on && !publish ? 'on' : '';
+        document.getElementById('d2-publish-flag').value = publish ? 'on' : '';
+        document.getElementById('d2-mode-0').classList.toggle('active', on && !publish);
+        document.getElementById('d2-mode-1').classList.toggle('active', publish);
+        var label, icon, hint = '';
+        if (!on) {
+            label = 'Сохранить и обновить в Telegram'; icon = 'ti-brand-telegram';
+        } else if (!publish) {
+            label = 'Сохранить черновик'; icon = 'ti-device-floppy';
+            hint = changed
+                ? 'Новое чтение сохранится как черновик, статус прошлого чтения не изменится'
+                : '{{ 'Сохранится как черновик, в Telegram ничего не уйдёт' if is_new else 'Изменения сохранятся только в Grist' }}';
+        } else {
+            label = 'Сохранить и опубликовать'; icon = 'ti-send';
+            hint = changed
+                ? 'В Telegram появится новый пост ' + ['первого', 'второго', 'третьего'][Number(checked.value) - 1] + ' чтения'
+                : '{{ 'Сохранится и появится в Telegram как новый пост' if is_new else 'Изменения сохранятся, черновик появится в Telegram как новый пост' }}';
         }
-        form.querySelectorAll('input[name="reading"]').forEach(function (radio) {
-            radio.addEventListener('change', toggleDraftRow);
-        });
-        toggleDraftRow();
-    })();
+        document.getElementById('d2-submit').innerHTML = label + '<i class="ti ' + icon + ' ms-2"></i>';
+        document.getElementById('d2-mode-hint').textContent = hint;
+    }
     // «Есть несохранённые изменения»: любое изменение полей или текста до сохранения.
     (function () {
         var form = document.getElementById('d2-question-form');

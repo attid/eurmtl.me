@@ -827,6 +827,20 @@ async def cmd_d2_show(question_uuid):
             return redirect(f"/d2/{question_uuid}")
         actor = await _session_actor()
         if new_reading == reading:
+            # Черновик в положении «Публикация в Telegram» (переключатель
+            # формы): сохранить правки и опубликовать сохранённое — одной
+            # кнопкой, без потери несохранённого текста (решение владельца
+            # 2026-12-16).
+            publish_now = form_data.get("publish") == "on" and not _row_is_published(
+                data_row
+            )
+            if publish_now and not can_publish_web(
+                is_secretary=is_secretary, row=data_row, username=_session_username()
+            ):
+                await flash(
+                    "Публиковать могут только секретари (владелец — свой черновик)."
+                )
+                return redirect(f"/d2/{question_uuid}")
             # Правка того же чтения: Grist + правка поста в TG (сервис).
             result = await save_reading(
                 data_row,
@@ -837,6 +851,12 @@ async def cmd_d2_show(question_uuid):
                 title=short_subject,
                 actor=actor,
             )
+            if publish_now:
+                # Строка перечитывается: публикация берёт текст из Grist.
+                saved_row, saved_question = await _find_question_row(question_uuid)
+                return await _publish_row(
+                    question_uuid, saved_row, saved_question, actor
+                )
             if result.telegram_updated is False:
                 await flash("Вопрос сохранён, но правка в Telegram не прошла.")
             await flash("Вопрос успешно обновлён.", "good")
@@ -895,17 +915,6 @@ async def cmd_d2_show(question_uuid):
     ]
     readings_total = _org_readings(org)
     is_draft = not _row_is_published(data_row)
-    # Кнопка «Опубликовать» на черновике: секретарь оргы ИЛИ владелец
-    # записи (решение владельца 2026-10-15: черновик публикует и автор).
-    # Аноним публиковать не может (кнопка скрыта, publish-роут отдаёт
-    # 404) — секретарство не запрашиваем.
-    can_publish = (
-        not readonly_view
-        and is_draft
-        and can_publish_web(
-            is_secretary=is_secretary, row=data_row, username=_session_username()
-        )
-    )
     # Републикация опубликованного чтения (правка поста на месте) — секретарю.
     can_republish = (
         not readonly_view
@@ -953,7 +962,6 @@ async def cmd_d2_show(question_uuid):
         readings_nav=readings_nav,
         links_url=links_url,
         is_draft=is_draft,
-        can_publish=can_publish,
         readonly_view=readonly_view,
         tags=data_row.get("TAGS") or "",
         tag_hints=await _org_tag_hints(org),
@@ -969,6 +977,8 @@ async def cmd_d2_show(question_uuid):
 
 @blueprint.route("/d2/<question_uuid>/publish", methods=("POST",))
 async def cmd_d2_publish(question_uuid):
+    # Меню «…» → «Опубликовать повторно»: единственный способ восстановить
+    # удалённый в канале пост (docs/conventions.md — не удалять).
     # return_to здесь не пишем: POST-only роут, чужой/битый запрос после
     # логина уводил бы на 405. Точку возврата ставит GET cmd_d2_show.
 
@@ -978,7 +988,6 @@ async def cmd_d2_publish(question_uuid):
     org = question.get("ORG") or DEFAULT_ORG_NAME
     if not await _org_visible(org):
         return "Decision not exist =(", 404
-    is_draft = not _row_is_published(data_row)
     # Секретарь — всегда (в т.ч. републикация удалённого поста); владелец —
     # только публикацию своего черновика (решение владельца 2026-10-15).
     if not can_publish_web(
@@ -988,8 +997,21 @@ async def cmd_d2_publish(question_uuid):
     ):
         await flash("Публиковать могут только секретари (владелец — свой черновик).")
         return redirect(f"/d2/{question_uuid}")
+    return await _publish_row(question_uuid, data_row, question, await _session_actor())
+
+
+async def _publish_row(
+    question_uuid: str, data_row: dict | None, question: dict | None, actor: Actor
+):
+    """publish_reading + флеш результата и редирект на страницу вопроса.
+    Черновик → «опубликован»; опубликованное → правка поста на месте или
+    восстановление удалённого. Общее для меню «Опубликовать повторно» и
+    кнопки сохранения с переключателем «Публикация в Telegram»."""
+    if data_row is None or question is None:
+        return "Decision not exist =(", 404
+    is_draft = not _row_is_published(data_row)
     try:
-        result = await publish_reading(data_row, question, await _session_actor())
+        result = await publish_reading(data_row, question, actor)
     except QuestionOpError as e:
         if e.code != "channel_missing":
             raise
@@ -1127,12 +1149,13 @@ async def cmd_d2_preview():
             return "Чтение должно быть целым числом.", 400
         same_reading = reading == row_reading
         if same_reading:
-            # Правка того же чтения: ссылка и автор — как у поста. Черновик
-            # строки формой не передаётся (чекбокс виден только при смене
-            # чтения) — берём из строки: «Сохранить черновик» не публикует.
+            # Правка того же чтения: ссылка и автор — как у поста. Пометка
+            # черновика — из переключателя формы (as_draft), а не из строки:
+            # у черновика в положении «Публикация в Telegram» предпросмотр без
+            # пометки — как уйдёт «Сохранить и опубликовать» (решение владельца
+            # 2026-12-16).
             preview_uuid = question_uuid
             username = data_row.get("CREATED_BY") or ""
-            as_draft = not _row_is_published(data_row)
         else:
             # Новое чтение: автор — тот, кто его создаёт (как в cmd_d2_show).
             username = "@" + _session_username()
