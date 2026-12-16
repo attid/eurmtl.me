@@ -3,7 +3,7 @@
 // @namespace   http://tampermonkey.net/
 // @match       https://stellar.expert/*
 // @grant       none
-// @version     1.13
+// @version     1.14
 // @description Change links at Stellar Expert
 // @author      skynet
 // @updateURL   https://eurmtl.me/static/Good_links_at_Stellar_Expert.user.js
@@ -514,6 +514,13 @@ function initAssetButton() {
         }
 
         if (parentElement) {
+            const buttonViewer = document.createElement('a');
+            buttonViewer.href = `https://viewer.eurmtl.me/asset/${assetFull}`;
+            buttonViewer.target = '_blank';
+            buttonViewer.className = 'button small text-small skynet-button';
+            buttonViewer.textContent = 'Viewer';
+            parentElement.appendChild(buttonViewer);
+
             const buttonEurl = document.createElement('a');
             buttonEurl.href = `https://eurmtl.me/asset/${asset}`;
             buttonEurl.target = '_blank';
