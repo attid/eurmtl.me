@@ -1,7 +1,12 @@
 """D2: черновики и публикация/републикация вопросов."""
 
-import pytest
+import json
 from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from other.grist_tools import MTLGrist, grist_manager
+from routers.decision import _d2_invalidate_cache
 
 pytestmark = pytest.mark.core
 
@@ -14,6 +19,45 @@ GORA_ADDRESS = "GCVTXUMIUAENJH2XY4AOVGTJKPSCOXW3746PUH7QFGPBDOPPHYLIGORA"
 
 SECRETARY_SESSION = {"id": 1837984392, "username": "itolstov"}
 PLAIN_SESSION = {"id": 1863399780, "username": "attid"}
+
+# Стенд без моков (client + d2_stand): сид и идентичности — tests/fixtures/d2_stand_seed.json.
+GORA_DRAFT = (
+    "aaaabbbbccccddddeeeeffff00003333"  # GORA вопрос 1, черновик, автор itolstov
+)
+GORA_MEMBER = {"id": 24680, "username": "goramember"}  # подписант GORA, не секретарь
+OWN_DRAFT = "d" * 32
+FOREIGN_DRAFT = "e" * 32
+
+
+async def _login_stand(client, userdata, org):
+    async with client.session_transaction() as session:
+        session["userdata"] = userdata
+        session["user_id"] = userdata["id"]
+        session["d2_org"] = org
+
+
+async def _add_gora_draft(uuid, created_by):
+    """Черновик второго чтения GORA-вопроса 1 (сид): правка без смены чтения."""
+    await grist_manager.post_data(
+        MTLGrist.QUESTION_DATA,
+        {
+            "records": [
+                {
+                    "fields": {
+                        "QUESTION_ID": 4,
+                        "READING": 2,
+                        "UUID": uuid,
+                        "BODY": "<p>Исходный текст</p>",
+                        "EXTRA": "",
+                        "STATUS": "❗️ #active",
+                        "CREATED_BY": created_by,
+                        "CREATED_AT": "2026-01-01T00:00:00+00:00",
+                    }
+                }
+            ]
+        },
+    )
+    _d2_invalidate_cache()
 
 
 def _secretaries_mock(by_account):
@@ -753,95 +797,103 @@ async def test_question_screen_hides_publish_button_for_draft_non_secretary(clie
 
 
 @pytest.mark.asyncio
-async def test_question_screen_shows_publish_button_for_draft_creator(client):
-    """Владелец черновика (не секретарь) видит кнопку «Опубликовать»."""
-    async with client.session_transaction() as session:
-        session["userdata"] = PLAIN_SESSION
-        session["user_id"] = PLAIN_SESSION["id"]
-
-    with (
-        _secretaries_mock({GORA_ADDRESS: {1837984392}}),
-        _signer_mock(PFM_ADDRESS, 1863399780),  # attid подписант PFM
-        patch(
-            "other.grist_tools.grist_manager.load_table_data",
-            new=AsyncMock(return_value=[]),
-        ) as load_mock,
-    ):
-        questions = [
-            {"id": 2, "NUMBER": 2, "TITLE": "Купить сервер", "READING": 1, "ORG": "PFM"}
-        ]
-        data = [
-            {
-                "id": 3,
-                "QUESTION_ID": 2,
-                "READING": 1,
-                "UUID": DRAFT_UUID,
-                "TELEGRAM_LINK": "",
-                "BODY": "<p>Body</p>",
-                "STATUS": "✅ #done",
-                "CREATED_BY": "@attid",
-            }
-        ]
-        load_mock.side_effect = [questions, data, [], questions, data, []]
-        response = await client.get(f"/d2/{DRAFT_UUID}")
-
-    body = await response.get_data(as_text=True)
-    assert response.status_code == 200
-    assert f"/d2/{DRAFT_UUID}/publish" in body
-    assert "черновик" in body
+async def test_draft_page_has_mode_switch_and_no_publish_button(client, d2_stand):
+    """Страница черновика (сид: GORA, вопрос 1): в подвале текста переключатель
+    «Черновик / Публикация в Telegram», по умолчанию «Черновик» (as_draft=on),
+    кнопка «Сохранить черновик». Панельных «Опубликовать» и «Обновить в
+    Telegram», формы /publish и боковой галочки нет — у секретаря и у
+    подписанта одинаково (решение владельца 2026-12-16: одна кнопка)."""
+    for userdata in (SECRETARY_SESSION, GORA_MEMBER):
+        await _login_stand(client, userdata, "GORA")
+        response = await client.get(f"/d2/{GORA_DRAFT}")
+        assert response.status_code == 200
+        html = await response.get_data(as_text=True)
+        assert '<div id="d2-mode-block" class="">' in html
+        assert (
+            ">Черновик</button>" in html and ">Публикация в Telegram</button>" in html
+        )
+        assert 'id="d2-as-draft" value="on"' in html
+        assert 'id="d2-publish-flag" value=""' in html
+        assert ">Сохранить черновик<i" in html
+        assert "Изменения сохранятся только в Grist" in html
+        assert "Обновить в Telegram" not in html
+        assert "Опубликовать повторно" not in html and "/publish" not in html
+        assert 'name="as_draft" class=' not in html  # боковой галочки нет
 
 
 @pytest.mark.asyncio
-async def test_question_screen_shows_publish_button_for_secretary_draft(client):
-    async with client.session_transaction() as session:
-        session["userdata"] = SECRETARY_SESSION
-        session["user_id"] = SECRETARY_SESSION["id"]
-
-    with (
-        _secretaries_mock({GORA_ADDRESS: {1837984392}}),
-        patch(
-            "other.grist_tools.grist_manager.load_table_data",
-            new=AsyncMock(return_value=[]),
-        ) as load_mock,
-    ):
-        questions = [
-            {
-                "id": 2,
-                "NUMBER": 2,
-                "TITLE": "Купить сервер",
-                "READING": 1,
-                "ORG": "GORA",
-            }
-        ]
-        data = [
-            {
-                "id": 3,
-                "QUESTION_ID": 2,
-                "READING": 1,
-                "UUID": DRAFT_UUID,
-                "TELEGRAM_LINK": "",
-                "BODY": "<p>Body</p>",
-                "STATUS": "✅ #done",
-                "CREATED_BY": "@attid",
-            }
-        ]
-        # GET /d2/<uuid>: _find_question_row (3 loads: QUESTIONS, DATA,
-        # TEMPLATES) + _load_question_tables (3). Доступ — секретарство
-        # GORA из _secretaries_mock.
-        load_mock.side_effect = [
-            questions,
-            data,
-            [],
-            questions,
-            data,
-            [],
-        ]
-        response = await client.get(f"/d2/{DRAFT_UUID}")
-
-    body = await response.get_data(as_text=True)
+async def test_published_page_has_update_button_and_republish_menu(client, d2_stand):
+    """Опубликованное чтение без смены (сид: PFM, вопрос 1, чтение 1):
+    переключатель скрыт (as_draft и publish пусты), кнопка «Сохранить и
+    обновить в Telegram»; секретарю — меню «Опубликовать повторно», форма
+    /publish живёт только для него."""
+    await _login_stand(client, SECRETARY_SESSION, "PFM")
+    response = await client.get(f"/d2/{PUBLISHED_UUID}")
     assert response.status_code == 200
-    assert f"/d2/{DRAFT_UUID}/publish" in body
-    assert "черновик" in body
+    html = await response.get_data(as_text=True)
+    assert '<div id="d2-mode-block" class="d-none">' in html
+    assert 'id="d2-as-draft" value=""' in html
+    assert 'id="d2-publish-flag" value=""' in html
+    assert ">Сохранить и обновить в Telegram<i" in html
+    assert "Опубликовать повторно" in html
+    assert f'action="/d2/{PUBLISHED_UUID}/publish"' in html
+    assert "Обновить в Telegram" not in html
+
+
+@pytest.mark.asyncio
+async def test_draft_edit_in_publish_mode_saves_and_publishes(client, d2_stand):
+    """Черновик, то же чтение, переключатель «Публикация в Telegram»
+    (publish=on): правки сохраняются в Grist, и сохранённый текст одним
+    нажатием уходит в Telegram. Автор черновика — не секретарь (сид:
+    goramember, подписант GORA)."""
+    await _login_stand(client, GORA_MEMBER, "GORA")
+    await _add_gora_draft(OWN_DRAFT, "@GoraMember")
+    response = await client.post(
+        f"/d2/{OWN_DRAFT}",
+        form={
+            "short_subject": "Купить сервер для ноды",
+            "inquiry": "<p>Своя правка</p>",
+            "status": "❗️ #active",
+            "reading": "2",
+            "tags": "",
+            "as_draft": "",
+            "publish": "on",
+        },
+    )
+    assert response.status_code == 302
+    row = d2_stand.row("QUESTION_DATA", OWN_DRAFT)
+    assert row["BODY"] == "<p>Своя правка</p>" and row["UPDATED_AT"]
+    calls = d2_stand.tg_calls()
+    assert [c["method"] for c in calls] == ["sendRichMessage"]
+    chat = calls[0]["payload"]["chat_id"].removeprefix("-100")
+    assert row["TELEGRAM_LINK"].startswith(f"https://t.me/c/{chat}/")
+    blocks = json.loads(calls[0]["payload"]["rich_message"])["blocks"]
+    assert "Своя правка" in json.dumps(blocks, ensure_ascii=False)
+    async with client.session_transaction() as session:
+        flashes = [message for _, message in session.get("_flashes", [])]
+    assert "Вопрос опубликован в Telegram." in flashes
+
+
+@pytest.mark.asyncio
+async def test_publish_flag_on_foreign_draft_changes_nothing(client, d2_stand):
+    """Чужой черновик с publish=on: POST — 404, Grist и Telegram не тронуты."""
+    await _login_stand(client, GORA_MEMBER, "GORA")
+    await _add_gora_draft(FOREIGN_DRAFT, "@someoneelse")
+    before = d2_stand.rows("QUESTION_DATA")
+    response = await client.post(
+        f"/d2/{FOREIGN_DRAFT}",
+        form={
+            "short_subject": "Купить сервер для ноды",
+            "inquiry": "<p>порча</p>",
+            "status": "❗️ #active",
+            "reading": "2",
+            "tags": "",
+            "publish": "on",
+        },
+    )
+    assert response.status_code == 404
+    assert d2_stand.rows("QUESTION_DATA") == before
+    assert d2_stand.tg_calls() == []
 
 
 @pytest.mark.asyncio

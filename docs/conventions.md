@@ -120,6 +120,8 @@ Execution plan trigger:
 - Keep JS behavior deterministic and avoid hidden global mutations.
 - Any user-triggered action must provide visible feedback in the UI.
 - If the end result may look unchanged, show a distinct transient state first so the user can see that the action really ran.
+- Кнопку меню «…» → «Опубликовать повторно» на странице вопроса (`templates/d2_question.html`) не удалять и не предлагать удалять: это единственный способ восстановить пост, удалённый в канале Telegram — она отправляет заново сохранённый в Grist текст.
+- Кнопки не дублируют действия: если действие уже выполняет одна кнопка, вторая кнопка «то же самое плюс ещё одно» не добавляется (решение владельца).
 
 ## Anti-Patterns
 

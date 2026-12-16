@@ -262,15 +262,24 @@ async def test_preview_writes_nothing(client, d2_stand):
 
 
 async def test_existing_draft_question_is_marked_as_draft(client, d2_stand):
-    """Страница черновика: чекбокс «как черновик» скрыт (он только для смены
-    чтения), в форме as_draft нет — пометку берём из строки: «Сохранить
-    черновик» не публикует."""
+    """Страница черновика, то же чтение: пометка черновика — из переключателя
+    формы (as_draft), не из строки. «Черновик» — как «Сохранить черновик», без
+    публикации; «Публикация в Telegram» (as_draft пуст) — без пометки, как
+    уйдёт «Сохранить и опубликовать» (решение владельца 2026-12-16)."""
     await _login(client)
+
+    status, html = await _preview(
+        client, uuid=GORA_DRAFT_UUID, reading="", as_draft="on"
+    )
+
+    assert status == 200
+    assert "Черновик: в Telegram этот пост не уйдёт." in html
+    assert _post_only(html).startswith("<p><b>☑️ #next</b></p>" + BODY)
 
     status, html = await _preview(client, uuid=GORA_DRAFT_UUID, reading="")
 
     assert status == 200
-    assert "Черновик: в Telegram этот пост не уйдёт." in html
+    assert "Черновик: в Telegram этот пост не уйдёт." not in html
     assert _post_only(html).startswith("<p><b>☑️ #next</b></p>" + BODY)
 
 
