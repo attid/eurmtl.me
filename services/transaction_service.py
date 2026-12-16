@@ -3,10 +3,10 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional, List, Dict, Any, Tuple
+from typing import Optional, List, Dict, Any, Tuple, Collection
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import or_, select, update
+from sqlalchemy import ColumnElement, or_, select, update
 
 from stellar_sdk import DecoratedSignature, Keypair, Network, TransactionEnvelope
 from stellar_sdk.exceptions import BadSignatureError
@@ -117,6 +117,24 @@ def _is_user(value: Any, user_id: int) -> bool:
         return False
 
 
+def _hash_or_uuid_in(keys: Collection[str]) -> ColumnElement[bool]:
+    """Условие «хеш или uuid транзакции среди keys» для поиска по ссылкам Sign Tools.
+
+    Firebird приводит параметр к длине колонки: ключ длины 64 уходит только
+    в hash IN, длины 32 — только в uuid IN (хеш в VARCHAR(32) — string right
+    truncation), пустая ветка не собирается; ключи прочих длин идут в обе ветки.
+    keys непустой.
+    """
+    hashes = [key for key in keys if len(key) != 32]
+    uuids = [key for key in keys if len(key) != 64]
+    conditions = []
+    if hashes:
+        conditions.append(Transactions.hash.in_(hashes))
+    if uuids:
+        conditions.append(Transactions.uuid.in_(uuids))
+    return or_(*conditions)
+
+
 class TransactionService:
     def __init__(self, session: AsyncSession):
         self.session = session
@@ -135,18 +153,9 @@ class TransactionService:
         пропавшие из текста отвязываются, остальные не трогаются.
         """
         keys = set(SIGN_TOOLS_LINK.findall(body or ""))
-        # Как в transactions_by_keys: Firebird приводит параметр к длине колонки,
-        # поэтому хеш — только в hash IN, uuid — только в uuid IN.
-        hash_keys = [key for key in keys if len(key) != 32]
-        uuid_keys = [key for key in keys if len(key) != 64]
-        conditions = []
-        if hash_keys:
-            conditions.append(Transactions.hash.in_(hash_keys))
-        if uuid_keys:
-            conditions.append(Transactions.uuid.in_(uuid_keys))
         rows = (
             await self.session.execute(
-                select(Transactions.hash).where(or_(*conditions))
+                select(Transactions.hash).where(_hash_or_uuid_in(keys))
             )
             if keys
             else []
@@ -207,16 +216,6 @@ class TransactionService:
         keys = list(dict.fromkeys(key for key in keys if key))
         if not keys:
             return {}
-        # Firebird приводит параметр к длине колонки: хеш в ветке uuid (VARCHAR(32))
-        # даёт string right truncation, поэтому ключи делятся по длине, а пустая
-        # ветка в запрос не попадает.
-        hashes = [key for key in keys if len(key) != 32]
-        uuids = [key for key in keys if len(key) != 64]
-        conditions = []
-        if hashes:
-            conditions.append(Transactions.hash.in_(hashes))
-        if uuids:
-            conditions.append(Transactions.uuid.in_(uuids))
         rows = (
             await self.session.execute(
                 select(
@@ -225,7 +224,7 @@ class TransactionService:
                     Transactions.state,
                     Transactions.json,
                     Transactions.uuid,
-                ).where(or_(*conditions))
+                ).where(_hash_or_uuid_in(keys))
             )
         ).all()
         statuses: Dict[str, Dict[str, Any]] = {}
