@@ -9,6 +9,32 @@
 
 {% block head_scripts %}<link rel="stylesheet" href="/static/css/sign_tools.css?20261213-4">{% endblock %}
 
+{% macro sign_actions(primary) %}
+    {# Подписание. По умолчанию «Sign transaction» открывает окно способов. Если способ
+       запомнан в браузере (localStorage, signMethod — решение владельца 2026-12-16), скрипт
+       после блока сразу показывает его: внешняя ссылка/кнопка одним кликом, а для вставки
+       XDR и ключа — форма на месте; «Other ways…» открывает окно, выбор в нём перезаписывает
+       память (сброса нет). #}
+    <button data-sign-default class="btn {{ 'btn-primary' if primary }}" data-bs-toggle="modal" data-bs-target="#signModal">Sign transaction</button>
+    <a class="btn {{ 'btn-primary' if primary }}" hidden data-sign-method="mmwb" href="https://t.me/MyMTLWalletBot?start=sign_{{ uuid }}" target="_blank"><span class="mmwb-icon me-2" aria-hidden="true"></span>Sign with MyMTLWalletBot ↗</a>
+    <button type="button" class="btn {{ 'btn-primary' if primary }}" hidden data-sign-method="sep07" onclick="rememberSignMethod('sep07'); generateSEP07()"><i class="ti ti-qrcode me-2"></i>Sign with wallet / SEP-07</button>
+    <a class="btn {{ 'btn-primary' if primary }}" hidden data-sign-method="lab" href="https://lab.stellar.org/transaction/sign?$=network$id=mainnet&label=Mainnet&horizonUrl=https:////horizon.stellar.org&rpcUrl=&passphrase=Public%20Global%20Stellar%20Network%20/;%20September%202015;;" target="_blank"><i class="ti ti-flask me-2"></i>Sign in Stellar Laboratory ↗</a>
+    <form action="{{ request.path }}" method="post" id="quickForm" class="sign-quick" hidden onsubmit="rememberSignMethod(quickFormMethod)">
+        <div id="quickP" hidden>
+            <label for="q_private_key" class="form-label">Private key · local signing</label>
+            <input type="password" id="q_private_key" class="form-control mb-2" autocomplete="off">
+            <button class="btn mb-2" type="button" onclick="sign_tx('q_private_key', 'q_tx_body')">Sign locally</button>
+        </div>
+        <label for="q_tx_body" class="form-label">Signed transaction XDR</label>
+        <textarea class="form-control mb-2" id="q_tx_body" name="tx_body"></textarea>
+        <div class="d-flex gap-2 flex-wrap">
+            <button type="button" class="btn" onclick="paste_tx('q_tx_body')">Paste</button>
+            <button type="submit" class="btn {{ 'btn-primary' if primary }}">Save signatures</button>
+        </div>
+    </form>
+    <button type="button" class="btn btn-ghost-secondary" hidden data-sign-other data-bs-toggle="modal" data-bs-target="#signModal">Other ways…</button>
+{% endmacro %}
+
 {% block content %}
 {% set progress = namespace(ready=signers_table|length > 0) %}
 {% for record in signers_table %}
@@ -71,20 +97,48 @@
         <strong class="{{ 'text-success' if publish_state[0] == 1 else 'text-danger' }}">
             {{ 'Published' if publish_state[0] == 1 else 'Transaction failed' }}</strong>
         <p class="text-secondary">{{ publish_state[1] }} UTC</p>
-        <div class="d-grid gap-2 sign-actions">
-            <button class="btn {{ 'btn-primary' if not progress.ready and not signed_by_me }}" data-bs-toggle="modal" data-bs-target="#signModal">Sign transaction</button>
+        <div class="d-grid gap-2 sign-actions" data-sign>
+            {{ sign_actions(not progress.ready and not signed_by_me) }}
             <a class="btn" href="https://viewer.eurmtl.me/transaction/{{ tx_hash }}">View in Explorer ↗</a>
         </div>
         {% else %}
         <div class="mb-2 fw-bold">{{ 'Ready to send' if progress.ready else 'Collecting signatures' }}</div>
-        <div class="d-grid gap-2 sign-actions">
-            <button class="btn {{ 'btn-primary' if not progress.ready and not signed_by_me }}" data-bs-toggle="modal" data-bs-target="#signModal">Sign transaction</button>
+        <div class="d-grid gap-2 sign-actions" data-sign>
+            {{ sign_actions(not progress.ready and not signed_by_me) }}
             <a href="?send" class="btn {{ 'btn-primary order-first' if progress.ready else 'btn-ghost-secondary' }}">Send to Stellar</a>
         </div>
         {% endif %}
     </aside>
 </div>
 <div id="defXdrDiv" hidden>{{ tx_body }}</div>
+<script>
+    // Запомненный способ подписания: localStorage «signMethod» = mmwb | sep07 | lab | paste | key.
+    // Запоминается при выборе; другой способ перезаписывает его, сброса нет.
+    var quickFormMethod = 'paste';
+    var modalFormMethod = 'paste';
+    function rememberSignMethod(method) {
+        try { localStorage.setItem('signMethod', method); } catch (e) { /* приватный режим */ }
+        applySignMethod();
+    }
+    function applySignMethod() {
+        var method = null;
+        try { method = localStorage.getItem('signMethod'); } catch (e) { return; }
+        var root = document.querySelector('[data-sign]');
+        if (!method || !root) return;
+        var inline = method === 'paste' || method === 'key';
+        root.querySelector('[data-sign-default]').hidden = true;
+        root.querySelectorAll('[data-sign-method]').forEach(function (el) {
+            el.hidden = inline || el.getAttribute('data-sign-method') !== method;
+        });
+        document.getElementById('quickForm').hidden = !inline;
+        if (inline) {
+            quickFormMethod = method;
+            document.getElementById('quickP').hidden = method !== 'key';
+        }
+        root.querySelector('[data-sign-other]').hidden = false;
+    }
+    applySignMethod();
+</script>
 <div class="modal" id="signModal" tabindex="-1" aria-labelledby="sign-title">
     <div class="modal-dialog modal-dialog-centered">
         <div class="modal-content">
@@ -94,13 +148,13 @@
             </div>
             <div class="modal-body">
                 <div class="d-grid gap-2 sign-methods">
-                    <a class="btn" href="https://t.me/MyMTLWalletBot?start=sign_{{ uuid }}" target="_blank"><span class="mmwb-icon me-2" aria-hidden="true"></span>MyMTLWalletBot ↗</a>
-                    <button class="btn" data-bs-dismiss="modal" onclick="generateSEP07()"><i class="ti ti-qrcode me-2"></i>Wallet / SEP-07</button>
-                    <a class="btn" href="https://lab.stellar.org/transaction/sign?$=network$id=mainnet&label=Mainnet&horizonUrl=https:////horizon.stellar.org&rpcUrl=&passphrase=Public%20Global%20Stellar%20Network%20/;%20September%202015;;" target="_blank"><i class="ti ti-flask me-2"></i>Stellar Laboratory ↗</a>
+                    <a class="btn" href="https://t.me/MyMTLWalletBot?start=sign_{{ uuid }}" target="_blank" onclick="rememberSignMethod('mmwb')"><span class="mmwb-icon me-2" aria-hidden="true"></span>MyMTLWalletBot ↗</a>
+                    <button class="btn" data-bs-dismiss="modal" onclick="rememberSignMethod('sep07'); generateSEP07()"><i class="ti ti-qrcode me-2"></i>Wallet / SEP-07</button>
+                    <a class="btn" href="https://lab.stellar.org/transaction/sign?$=network$id=mainnet&label=Mainnet&horizonUrl=https:////horizon.stellar.org&rpcUrl=&passphrase=Public%20Global%20Stellar%20Network%20/;%20September%202015;;" target="_blank" onclick="rememberSignMethod('lab')"><i class="ti ti-flask me-2"></i>Stellar Laboratory ↗</a>
                     <button class="btn" onclick="openSigningForm(false)"><i class="ti ti-clipboard me-2"></i>Paste signed XDR</button>
                     <button class="btn" onclick="openSigningForm(true)"><i class="ti ti-key me-2"></i>Sign with private key</button>
                 </div>
-                <form action="{{ request.path }}" method="post" id="txForm" class="mt-3" hidden>
+                <form action="{{ request.path }}" method="post" id="txForm" class="mt-3" hidden onsubmit="rememberSignMethod(modalFormMethod)">
                     <div id="signP" hidden>
                         <label for="private_key" class="form-label">Private key · local signing</label>
                         <input type="password" id="private_key" class="form-control mb-2" autocomplete="off">
@@ -301,19 +355,18 @@
     }
 
     // Элементы DOM, к которым часто обращаемся
-    const txBodyTextarea = document.querySelector("#tx_body");
     const defXdrDiv = document.querySelector("#defXdrDiv");
 
     function reload_page() {
         location.reload();
     }
 
-    function paste_tx() {
+    function paste_tx(id) {
         if (!navigator.clipboard) {
             showToast('Clipboard API не доступен', 'danger');
             return;
         }
-        navigator.clipboard.readText().then(clipText => txBodyTextarea.value = clipText);
+        navigator.clipboard.readText().then(clipText => document.getElementById(id || 'tx_body').value = clipText);
     }
 
     async function copy_tx() {
@@ -345,6 +398,7 @@
     }
 
     function openSigningForm(local) {
+        modalFormMethod = local ? 'key' : 'paste';
         document.getElementById('txForm').hidden = false;
         document.getElementById('signP').hidden = !local;
         document.getElementById(local ? 'private_key' : 'tx_body').focus();
@@ -355,9 +409,9 @@
         document.getElementById('txForm').hidden = true;
     });
 
-    async function sign_tx() {
+    async function sign_tx(keyId, bodyId) {
         let xdr = defXdrDiv.textContent;
-        let privateKey = document.getElementById("private_key").value;
+        let privateKey = document.getElementById(keyId || 'private_key').value;
 
         if (!privateKey || privateKey.length < 56) {
             showToast('Приватный ключ пуст или короче 56 символов', 'danger');
@@ -373,8 +427,8 @@
             transaction.sign(sourceKeys);
 
             let signedXDR = transaction.toEnvelope().toXDR().toString('base64');
-            txBodyTextarea.value = signedXDR;
-            document.getElementById('private_key').value = '';
+            document.getElementById(bodyId || 'tx_body').value = signedXDR;
+            document.getElementById(keyId || 'private_key').value = '';
 
             showToast('Transaction signed successfully', 'success');
         } catch (error) {

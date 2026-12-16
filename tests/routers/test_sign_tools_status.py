@@ -162,3 +162,34 @@ async def test_status_names_waiting_key(client, db_session):
     waiting = keys[2].public_key
     assert body.count("Waiting for") == 1
     assert f">{waiting[:5]}…{waiting[-5:]}</a> · 4" in body
+
+
+@pytest.mark.live
+@live_only
+async def test_sign_block_has_quick_variants_for_remembered_method(client, db_session):
+    """Блок подписания: кнопка по умолчанию «Sign transaction» (разметка прежняя)
+    и рядом скрытые быстрые элементы для запомненного способа (localStorage):
+    три внешние кнопки, форма на месте для вставки XDR и ключа, «Other ways…»;
+    окно способов с пятью кнопками на месте."""
+    keys = [Keypair.random() for _ in range(2)]
+    envelope, tx, signers = await add_transaction(
+        db_session, [(keys[0], 3), (keys[1], 10)], 10
+    )
+    signers[0].tg_id = 12
+    await db_session.commit()
+    await login(client, 12)
+
+    body = await page(client, tx)
+    assert 'data-bs-target="#signModal">Sign transaction</button>' in body
+    for method in ("mmwb", "sep07", "lab"):
+        assert f'hidden data-sign-method="{method}"' in body
+    assert "Sign with MyMTLWalletBot ↗" in body
+    assert "Sign with wallet / SEP-07" in body
+    assert "Sign in Stellar Laboratory ↗" in body
+    assert 'id="quickForm" class="sign-quick" hidden' in body
+    assert 'id="q_private_key"' in body and 'id="q_tx_body" name="tx_body"' in body
+    assert "Other ways…" in body and "data-sign-other" in body
+    assert "localStorage.setItem('signMethod'" in body
+    for label in ("MyMTLWalletBot ↗", "Wallet / SEP-07", "Stellar Laboratory ↗"):
+        assert label in body
+    assert "Paste signed XDR" in body and "Sign with private key" in body
