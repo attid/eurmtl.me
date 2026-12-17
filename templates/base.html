@@ -29,7 +29,7 @@
             <a class="navbar-item {{ 'active' if request.path == '/sign_tools' else '' }}" href="/sign_tools">Add to MultiSign</a>
             <!-- Проверка, есть ли 'username' в сессии -->
             {% if session['user_id'] %}
-            <a class="navbar-item {{ 'active' if request.path == '/decision' else '' }}" href="/decision">Add decision</a>
+            <a class="navbar-item {{ 'active' if request.path == '/decision' or request.path.startswith('/d2') else '' }}" href="/decision">Decisions</a>
             <a class="navbar-item {{ 'active' if request.path == '/sign_all' else '' }}" href="/sign_all">All transaction</a>
             <a class="navbar-item" href="/logout">Logout @{{ session['userdata']['username'] }}</a>
             {% else %}

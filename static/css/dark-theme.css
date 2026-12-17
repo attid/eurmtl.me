@@ -247,3 +247,12 @@ body[data-bs-theme=dark] .tx-title::after,
 body[data-bs-theme=dark] .tx-title:hover,
 body[data-bs-theme=dark] #review-modes [aria-pressed=true] { color: #9ec1ff; }
 body[data-bs-theme=dark] .lab-collapsed .lab-number { background: rgba(158, 193, 255, 0.12); }
+
+/* 6. Выделение текста мышью: Tabler красит его цветом кнопки на 16 %, на графите
+   это почти не видно; в тёмной теме — светло-голубой акцент с тёмным текстом
+   (решение владельца 2026-12-17). */
+body[data-bs-theme=dark] ::-moz-selection,
+body[data-bs-theme=dark] ::selection {
+  background-color: #9ec1ff;
+  color: #111214;
+}
