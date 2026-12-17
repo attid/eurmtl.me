@@ -363,12 +363,30 @@
         location.reload();
     }
 
-    function paste_tx(id) {
-        if (!navigator.clipboard) {
-            showToast('Clipboard API не доступен', 'danger');
+    // Вставка из буфера. Чтение буфера — самая ограниченная операция: Chromium спрашивает
+    // разрешение один раз и после запрета всегда отказывает (NotAllowedError: Read
+    // permission denied), во встроенных браузерах его нет. Отказ больше не уходит молча:
+    // поле в фокусе (ручная вставка Ctrl+V / ⌘V) и тост с подсказкой.
+    const PASTE_DENIED = 'Браузер запретил чтение буфера — вставьте вручную Ctrl+V / ⌘V или разрешите буфер в настройках сайта';
+
+    async function paste_tx(id) {
+        const field = document.getElementById(id || 'tx_body');
+        field.focus();
+        if (!navigator.clipboard || !navigator.clipboard.readText) {
+            showToast(PASTE_DENIED, 'danger');
             return;
         }
-        navigator.clipboard.readText().then(clipText => document.getElementById(id || 'tx_body').value = clipText);
+        try {
+            const clipText = await navigator.clipboard.readText();
+            if (!clipText.trim()) {
+                showToast('Буфер обмена пуст', 'warning');
+                return;
+            }
+            field.value = clipText;
+            showToast('Вставлено', 'success');
+        } catch (error) {
+            showToast(PASTE_DENIED, 'danger');
+        }
     }
 
     async function copy_tx() {
