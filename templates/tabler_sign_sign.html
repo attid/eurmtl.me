@@ -36,9 +36,11 @@
 {% endmacro %}
 
 {% block content %}
+{# Готова, когда по каждому аккаунту собран вес не ниже порога, но не меньше 1:
+   при пороге 0 сеть без подписи аккаунта отвечает tx_bad_auth (решение владельца 2026-12-17). #}
 {% set progress = namespace(ready=signers_table|length > 0) %}
 {% for record in signers_table %}
-    {% if record.has_votes|int < record.threshold|int %}{% set progress.ready = false %}{% endif %}
+    {% if record.has_votes|int < [record.threshold|int, 1]|max %}{% set progress.ready = false %}{% endif %}
 {% endfor %}
 {% set my_states = {'pending': ('Your signature is pending', 'warning', 'point'), 'signed': ('You have signed', 'success', 'check'), 'optional': ('Your signature is optional', 'info', 'info-circle'), 'not_signer': ('You are not a signer', 'secondary', 'user-x')} %}
 {% if d2_question %}
@@ -81,14 +83,14 @@
         <h3 class="card-title">Signature weight</h3>
         {% for record in signers_table %}
         {% set target = record.threshold|int %}
+        {% set needed = [target, 1]|max %}
         {% set weight = record.has_votes|int %}
+        {% set reached = weight >= needed %}
         <div class="review-head">
             <a href="https://viewer.eurmtl.me/account/{{ record.sources }}" title="{{ record.sources }}">{{ record.sources[:5] }}…{{ record.sources[-5:] }}</a>
-            <strong class="{{ 'text-success' if weight >= target }}">{{ weight }} / {{ target }}</strong>
+            <strong class="{{ 'text-success' if reached }}">{{ weight }} / {{ target }}</strong>
         </div>
-        {% if target %}
-        <div class="progress"><div class="progress-bar {{ 'bg-success' if weight >= target }}" style="width: {{ [100, weight * 100 / target]|min }}%"></div></div>
-        {% else %}<div class="text-secondary mb-3">No weight required</div>{% endif %}
+        <div class="progress"><div class="progress-bar {{ 'bg-success' if reached }}" style="width: {{ [100, weight * 100 / needed]|min }}%"></div></div>
         {% endfor %}
         <a href="#signer-list" onclick="document.getElementById('signer-list').open=true">View all signers</a>
         <hr class="my-3">

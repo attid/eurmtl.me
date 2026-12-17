@@ -69,6 +69,12 @@ def _account_signers(
         return []
 
 
+def _needed_weight(threshold: int) -> int:
+    """Вес, который нужен от аккаунта: порог, но не меньше 1 — при пороге 0 сеть
+    без подписи аккаунта отвечает tx_bad_auth (решение владельца 2026-12-17)."""
+    return max(int(threshold), 1)
+
+
 def signature_status(
     my_keys: set[str],
     accounts: list[tuple[str, int, int, list[tuple[str, int, bool]]]],
@@ -85,7 +91,9 @@ def signature_status(
             key = keys.setdefault(
                 public_key, {"weight": weight, "signed": signed, "wanted": False}
             )
-            key["wanted"] = key["wanted"] or (not signed and has_votes < threshold)
+            key["wanted"] = key["wanted"] or (
+                not signed and has_votes < _needed_weight(threshold)
+            )
 
     waiting = sorted(
         public_key
@@ -246,7 +254,7 @@ class TransactionService:
             reached = sum(
                 1
                 for _, threshold, has_votes, _ in accounts
-                if threshold == 0 or has_votes >= threshold
+                if has_votes >= _needed_weight(threshold)
             )
             result.append(
                 {
