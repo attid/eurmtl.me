@@ -29,10 +29,12 @@
     <div class="extra">
         <div class="extrahead">Вес подписей по счетам</div>
         {% for source, has, threshold in t.weights %}
-        {% set reached = threshold == 0 or has >= threshold %}
+        {# Нужный вес — порог, но не меньше 1: при пороге 0 сеть без подписи аккаунта отвечает tx_bad_auth. #}
+        {% set needed = [threshold, 1]|max %}
+        {% set reached = has >= needed %}
         <div class="weight">
             <a href="https://viewer.eurmtl.me/account/{{ source }}" target="_blank" rel="noopener" title="{{ source }}">{{ source[:5] }}…{{ source[-5:] }}</a>
-            <span class="track"><span class="fill" style="width: {{ 100 if threshold == 0 else [100, has * 100 / threshold]|min }}%"></span></span>
+            <span class="track"><span class="fill" style="width: {{ [100, has * 100 / needed]|min }}%"></span></span>
             <b class="{{ 'reached' if reached }}">{{ has }} / {{ threshold }}</b>
         </div>
         {% else %}

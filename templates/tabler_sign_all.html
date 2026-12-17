@@ -91,14 +91,12 @@
         </div>
         <div class="tx-weights">
             {% for address, weight, threshold in tx.weights %}
+            {# Нужный вес — порог, но не меньше 1: при пороге 0 сеть без подписи аккаунта отвечает tx_bad_auth. #}
+            {% set needed = [threshold, 1]|max %}
             <div class="tx-account">
                 {{ account(address) }}
-                {% if threshold %}
-                <progress max="{{ threshold }}" value="{{ [weight, threshold]|min }}" class="{{ 'reached' if weight >= threshold }}" aria-label="Signature weight for {{ address }}"></progress>
-                <span class="{{ 'text-success' if weight >= threshold }}">{{ weight }} / {{ threshold }}</span>
-                {% else %}
-                <span class="text-secondary">No weight required</span>
-                {% endif %}
+                <progress max="{{ needed }}" value="{{ [weight, needed]|min }}" class="{{ 'reached' if weight >= needed }}" aria-label="Signature weight for {{ address }}"></progress>
+                <span class="{{ 'text-success' if weight >= needed }}">{{ weight }} / {{ threshold }}</span>
             </div>
             {% else %}
             {% if tx.source_account %}{{ account(tx.source_account) }}{% endif %}

@@ -229,6 +229,67 @@ async def test_badges_and_awaiting_filter_follow_my_signature(client, db_session
     assert 'name="awaiting" checked' in body
 
 
+async def test_zero_threshold_waits_for_one_signature(client, db_session):
+    """Порог 0 — не «подпись не нужна»: сеть без единственной подписи аккаунта
+    отвечает tx_bad_auth. Без подписей транзакция ждёт меня и стоит в «awaiting»,
+    после чужой подписи вес набран и меня больше не ждут."""
+    mine, other = Keypair.random(), Keypair.random()
+    rows = {}
+    for key, tg_id in [(mine, 12), (other, None)]:
+        row = Signers(
+            username=key.public_key[:8],
+            public_key=key.public_key,
+            signature_hint=key.signature_hint().hex(),
+            tg_id=tg_id,
+        )
+        db_session.add(row)
+        rows[key.public_key] = row
+    await db_session.flush()
+    envelope = envelope_for(mine.public_key)
+    tx = Transactions(
+        hash=envelope.hash_hex(),
+        description="Debt repayment on zero threshold",
+        source_account=mine.public_key,
+        body=envelope.to_xdr(),
+        json=json.dumps(
+            {
+                mine.public_key: {
+                    "threshold": 0,
+                    "signers": [[mine.public_key, 1], [other.public_key, 1]],
+                }
+            }
+        ),
+    )
+    db_session.add(tx)
+    await db_session.commit()
+    async with client.session_transaction() as session:
+        session["user_id"] = 12
+        session["userdata"] = {"id": 12, "username": "test"}
+
+    body = await (await client.get("/sign_all")).get_data(as_text=True)
+    assert "No weight required" not in body and ">0 / 0</span>" in body
+    assert 'text-success">0 / 0' not in body
+    assert badge_after(body, tx.hash) == "Your signature is pending"
+    awaiting = await client.get("/sign_all", query_string={"awaiting": "on"})
+    assert tx.hash in await awaiting.get_data(as_text=True)
+
+    envelope.sign(other)
+    db_session.add(
+        Signatures(
+            transaction_hash=tx.hash,
+            signer_id=rows[other.public_key].id,
+            signature_xdr=envelope.signatures[-1].to_xdr_object().to_xdr(),
+        )
+    )
+    await db_session.commit()
+
+    body = await (await client.get("/sign_all")).get_data(as_text=True)
+    assert 'text-success">1 / 0</span>' in body
+    assert badge_after(body, tx.hash) == "Your signature is optional"
+    awaiting = await client.get("/sign_all", query_string={"awaiting": "on"})
+    assert tx.hash not in await awaiting.get_data(as_text=True)
+
+
 async def test_awaiting_filter_pages_over_candidates(db_session):
     mine, other = Keypair.random(), Keypair.random()
     me = Signers(

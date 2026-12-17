@@ -14,7 +14,7 @@ from sqlalchemy import event, select
 from sqlalchemy_firebird_async.firebird_driver import AsyncFirebirdDialect
 from stellar_sdk import Account, Keypair, Network, TransactionBuilder
 
-from db.sql_models import Signers, Transactions
+from db.sql_models import Signatures, Signers, Transactions
 from other.config_reader import config
 from other.grist_tools import MTLGrist, grist_manager
 from routers.decision import _d2_invalidate_cache
@@ -242,6 +242,68 @@ async def test_link_reading_casts_each_key_to_its_own_column(
     assert re.findall(r"t_transactions\.(\w+) IN \(", sql) == branches
     linked = await db_session.execute(select(Transactions.hash, Transactions.d2_uuid))
     assert dict(linked.all()) == {HASH: READING}
+
+
+@pytest.mark.asyncio
+async def test_zero_threshold_mark_and_card_wait_for_one_signature(app, db_session):
+    """Порог 0 — не «подпись не нужна»: сеть без единственной подписи аккаунта
+    отвечает tx_bad_auth. Пометка и карточка ждут её, а не загораются на пустом весе."""
+    signer = Keypair.random()
+    envelope = _envelope(signer.public_key)
+    row = Signers(
+        username="signer",
+        public_key=signer.public_key,
+        signature_hint=signer.signature_hint().hex(),
+    )
+    db_session.add(row)
+    db_session.add(
+        Transactions(
+            hash=HASH,
+            body=envelope.to_xdr(),
+            description="Q706 zero threshold",
+            source_account=signer.public_key,
+            json=json.dumps(
+                {
+                    signer.public_key: {
+                        "threshold": 0,
+                        "signers": [
+                            [signer.public_key, 1, signer.signature_hint().hex()]
+                        ],
+                    }
+                }
+            ),
+        )
+    )
+    await db_session.commit()
+    service = TransactionService(db_session)
+    card = app.jinja_env.from_string(
+        '{% from "_d2_tx_card.html" import tx_card %}{{ tx_card(t) }}'
+    )
+
+    async def snapshot() -> tuple[str, str]:
+        status = (await service.transactions_by_keys([HASH]))[HASH]
+        return format_mark(status), await card.render_async(t=status)
+
+    mark, body = await snapshot()
+    assert mark == "🟡 (0/0)"
+    assert 'class="tx tx-wait"' in body and "Сбор подписей" in body
+    assert "Готова к отправке" not in body
+    assert '<b class="">0 / 0</b>' in body
+
+    envelope.sign(signer)
+    db_session.add(
+        Signatures(
+            transaction_hash=HASH,
+            signer_id=row.id,
+            signature_xdr=envelope.signatures[-1].to_xdr_object().to_xdr(),
+        )
+    )
+    await db_session.commit()
+
+    mark, body = await snapshot()
+    assert mark == "🟢 (1/0)"
+    assert 'class="tx tx-ready"' in body and "Готова к отправке" in body
+    assert '<b class="reached">1 / 0</b>' in body
 
 
 # --- стенд --------------------------------------------------------------------------

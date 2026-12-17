@@ -2,9 +2,11 @@ import json
 import os
 
 import pytest
+from quart import render_template
 from stellar_sdk import Account, Keypair, Network, TransactionBuilder
 
 from db.sql_models import Signatures, Signers, Transactions
+from services.transaction_service import TransactionService
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.core]
 
@@ -77,6 +79,57 @@ async def page(client, tx):
     response = await client.get(f"/sign_tools/{tx.hash}")
     assert response.status_code == 200
     return await response.get_data(as_text=True)
+
+
+async def rendered_page(app, db_session, tx):
+    """Страница по статусам сервиса: шаблон в контексте запроса, без выхода в
+    Horizon (get_transaction_details ходит туда за состоянием отправки)."""
+    status = (await TransactionService(db_session).transactions_by_keys([tx.hash]))[
+        tx.hash
+    ]
+    table = [
+        {"threshold": threshold, "sources": source, "has_votes": has, "signers": []}
+        for source, has, threshold in status["weights"]
+    ]
+    async with app.test_request_context(f"/sign_tools/{tx.hash}"):
+        return await render_template(
+            "tabler_sign_sign.html",
+            tx_description="Q173 dividends",
+            tx_hash=tx.hash,
+            uuid="",
+            user_id=0,
+            alert=None,
+            my_signature=None,
+            d2_question=None,
+            signers_table=table,
+            publish_state=(0, "Unknown"),
+            tx_body=tx.body,
+            bad_signers=set(),
+            signatures=[],
+            admin_weight=0,
+        )
+
+
+async def test_zero_threshold_page_waits_for_one_signature(app, db_session):
+    """Порог 0 — не «подпись не нужна»: сеть без единственной подписи аккаунта
+    отвечает tx_bad_auth. Без подписи страница собирает подписи, с подписью —
+    готова к отправке; вес показывается реальный (0 / 0, 1 / 0)."""
+    key = Keypair.random()
+    envelope, tx, signers = await add_transaction(db_session, [(key, 1)], 0)
+
+    body = await rendered_page(app, db_session, tx)
+    assert "Collecting signatures" in body and "Ready to send" not in body
+    assert 'btn-primary" data-bs-toggle="modal"' in body
+    assert 'btn-ghost-secondary">Send to Stellar' in body
+    assert "No weight required" not in body
+    assert '<strong class="">0 / 0</strong>' in body
+
+    await add_signature(db_session, envelope, key, signers[0], tx)
+
+    body = await rendered_page(app, db_session, tx)
+    assert "Ready to send" in body and "Collecting signatures" not in body
+    assert 'btn-primary order-first">Send to Stellar' in body
+    assert '<strong class="text-success">1 / 0</strong>' in body
 
 
 @pytest.mark.live
