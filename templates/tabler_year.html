@@ -96,5 +96,19 @@
     </div>
 </div>
 {% endif %}
+{# Сравнение с другими: у каждого показателя своя группа, она названа в строке; показатели, где сравнивать не с кем, не выводятся. #}
+{% if compare %}
+<div class="card mt-3">
+    <div class="card-body">
+        <div class="subheader mb-3">Сравнение с другими</div>
+        {% for item in compare %}
+        <div class="mb-3">
+            <div class="mb-1">{{ item.label }} <b>{{ '%.1f'|format(item.percent)|replace('.', ',') }} %</b> {{ item.who }} <span class="text-secondary small">— из {{ item.total }}</span></div>
+            <div class="progress progress-sm"><div class="progress-bar" style="width: {{ item.percent }}%"></div></div>
+        </div>
+        {% endfor %}
+    </div>
+</div>
+{% endif %}
 {% endif %}
 {% endblock %}

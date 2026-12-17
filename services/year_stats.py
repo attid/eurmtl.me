@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from statistics import median
 from typing import Any
 
 from loguru import logger
@@ -22,7 +23,12 @@ from stellar_sdk import (
 
 from db.sql_models import Alerts, MMWBTransactions, Signatures, Signers, Transactions
 from other.orgs_config import DEFAULT_ORG_NAME
-from services.d2_readings import is_owner, parse_clock, question_rows
+from services.d2_readings import (
+    is_owner,
+    normalize_username,
+    parse_clock,
+    question_rows,
+)
 from services.xdr_parser import _parse_transaction_envelope
 
 YEAR = 2026
@@ -45,6 +51,10 @@ MONTHS = (
 )
 # Начальный час периода → название; время базы (серверное).
 DAYTIME = ((0, "ночью"), (6, "утром"), (12, "днём"), (18, "вечером"))
+NIGHT_ENDS_AT = 6
+# Скорость и «решающая подпись» — только у пользователей не меньше чем с таким
+# числом подписей в году: на одной-двух медианы нет.
+MIN_SIGNATURES_FOR_RATE = 3
 TITLES = {
     "signed_transactions": "Подписант года",
     "added": "Сборщик транзакций",
@@ -408,20 +418,240 @@ async def collect_year_stats(session: AsyncSession, user_id: int) -> dict[str, A
     }
 
 
-def count_d2_rows(
-    questions: list[dict], question_data: list[dict], visible_orgs: set, username: Any
-) -> int:
-    """Строки вопросов и чтений, созданные пользователем в году, — по вопросам
-    видимых ему организаций."""
-    created = 0
+def d2_year_rows(
+    questions: list[dict], question_data: list[dict], visible_orgs: set
+) -> list[dict]:
+    """Строки вопросов и чтений года — любые авторы — по вопросам видимых
+    пользователю организаций."""
+    rows = []
     for question in questions:
         if (question.get("ORG") or DEFAULT_ORG_NAME) not in visible_orgs:
             continue
         for row in question_rows(question.get("id"), question_data):
             moment = parse_clock(row.get("CREATED_AT"))
-            if moment and moment.year == YEAR and is_owner(row, username):
-                created += 1
-    return created
+            if moment and moment.year == YEAR:
+                rows.append(row)
+    return rows
+
+
+def d2_authors(rows: list[dict]) -> dict[str, int]:
+    """Строки года по авторам: {username без @ и регистра: сколько строк}."""
+    authors: Counter = Counter()
+    for row in rows:
+        author = normalize_username(row.get("CREATED_BY"))
+        if author:
+            authors[author] += 1
+    return dict(authors)
+
+
+def count_d2_rows(
+    questions: list[dict], question_data: list[dict], visible_orgs: set, username: Any
+) -> int:
+    """Строки вопросов и чтений, созданные пользователем в году, — по вопросам
+    видимых ему организаций."""
+    return sum(
+        1
+        for row in d2_year_rows(questions, question_data, visible_orgs)
+        if is_owner(row, username)
+    )
+
+
+# --- Сравнение с другими ----------------------------------------------------------------
+
+
+def _percentile(
+    values: dict, mine, *, higher_is_better=True
+) -> tuple[float | None, int]:
+    """Доля участников группы с худшим значением (у лучшего — 100) и размер
+    группы; None — показателя у пользователя нет или он в группе один."""
+    if mine is None or len(values) < 2:
+        return None, len(values)
+    worse = sum(
+        1
+        for value in values.values()
+        if (value < mine if higher_is_better else value > mine)
+    )
+    return worse / (len(values) - 1) * 100, len(values)
+
+
+async def _counts_by(session: AsyncSession, column, model) -> dict[int, int]:
+    """{Telegram id: сколько} по пользователям года: column — колонка времени."""
+    rows = await session.execute(
+        select(model.tg_id, func.count())
+        .where(
+            model.tg_id.isnot(None),
+            column >= YEAR_START,
+            column < YEAR_END,
+        )
+        .group_by(model.tg_id)
+    )
+    return dict(rows.all())
+
+
+async def collect_year_compare(
+    session: AsyncSession,
+    user_id: int,
+    authors_d2: dict[str, int] | None,
+    username: Any,
+) -> list[dict[str, Any]]:
+    """Сравнение с другими пользователями года: «больше или быстрее, чем у N %
+    группы». Группа у каждого показателя своя и названа в тексте; скорость —
+    по всем подписям, включая свои транзакции (часть транзакций добавлена
+    анонимно, автора не узнать — решение владельца 2026-12-17)."""
+    rows = (
+        await session.execute(
+            select(
+                Signatures.transaction_hash,
+                Signatures.add_dt,
+                Signers.public_key,
+                Signers.tg_id,
+            )
+            .join(Signers, Signers.id == Signatures.signer_id)
+            .where(
+                Signatures.hidden != 1,
+                Signatures.add_dt >= YEAR_START,
+                Signatures.add_dt < YEAR_END,
+            )
+        )
+    ).all()
+    transactions = await _load_transactions(session, {row[0] for row in rows})
+    signatures_of = await _signatures_of(session, set(transactions))
+    accounts_of = {
+        tx_hash: _snapshot(tx.snapshot) for tx_hash, tx in transactions.items()
+    }
+    key_user: dict[str, int] = {}  # ключ → Telegram id, только ключи с пользователем
+    keys_of_user: dict[int, set[str]] = defaultdict(set)
+    for public_key, tg_id in (
+        await session.execute(
+            select(Signers.public_key, Signers.tg_id).where(Signers.tg_id.isnot(None))
+        )
+    ).all():
+        key_user[public_key] = tg_id
+        keys_of_user[tg_id].add(public_key)
+    closing_user = {
+        tx_hash: key_user.get(_closing_key(accounts, signatures_of.get(tx_hash, [])))
+        for tx_hash, accounts in accounts_of.items()
+        if accounts
+    }
+
+    counts: Counter = Counter()
+    night: Counter = Counter()
+    closing: Counter = Counter()
+    delays: dict[int, list[float]] = defaultdict(list)
+    days: dict[int, set[date]] = defaultdict(set)
+    accounts_seen: dict[int, set[str]] = defaultdict(set)
+    for tx_hash, added, _, tg_id in rows:
+        if tg_id is None:
+            continue
+        counts[tg_id] += 1
+        night[tg_id] += added.hour < NIGHT_ENDS_AT
+        days[tg_id].add(added.date())
+        if closing_user.get(tx_hash) == tg_id:
+            closing[tg_id] += 1
+        accounts_seen[tg_id].update(
+            address
+            for address, _, signers in accounts_of.get(tx_hash) or []
+            if any(signers.get(key, 0) > 0 for key in keys_of_user[tg_id])
+        )
+        tx = transactions.get(tx_hash)
+        if tx and tx.added and added >= tx.added:
+            delays[tg_id].append((added - tx.added).total_seconds() / 60)
+
+    def rated(values: dict[int, Any]) -> dict[int, Any]:
+        """Только пользователи с пороговым числом подписей."""
+        return {
+            tg: value
+            for tg, value in values.items()
+            if counts[tg] >= MIN_SIGNATURES_FOR_RATE
+        }
+
+    speed = rated({tg: median(value) for tg, value in delays.items() if value})
+    decisive = rated({tg: closing[tg] / count for tg, count in counts.items()})
+    active_days = {tg: len(value) for tg, value in days.items()}
+    streaks = {tg: _longest_streak(value) for tg, value in days.items()}
+    breadth = {tg: len(value) for tg, value in accounts_seen.items()}
+    night_share = {tg: night[tg] / count for tg, count in counts.items()}
+    own = dict(
+        (
+            await session.execute(
+                select(Transactions.owner_id, func.count())
+                .where(
+                    Transactions.owner_id.isnot(None),
+                    Transactions.add_dt >= YEAR_START,
+                    Transactions.add_dt < YEAR_END,
+                )
+                .group_by(Transactions.owner_id)
+            )
+        ).all()
+    )
+    bot = await _counts_by(session, MMWBTransactions.dt, MMWBTransactions)
+    authors = authors_d2 or {}
+
+    def item(label: str, who: str, values: dict, mine, *, higher_is_better=True):
+        percent, total = _percentile(values, mine, higher_is_better=higher_is_better)
+        if percent is None:
+            return None
+        return {
+            "label": label,
+            "who": who,
+            "percent": round(percent, 1),
+            "total": total,
+        }
+
+    candidates = [
+        item("Подписали больше, чем", "подписантов года", counts, counts.get(user_id)),
+        item(
+            "Подписываете быстрее, чем",
+            "подписантов года с тремя и более подписями",
+            speed,
+            speed.get(user_id),
+            higher_is_better=False,
+        ),
+        item("Добавили транзакций больше, чем", "авторов года", own, own.get(user_id)),
+        item(
+            "Подписывали в большем числе дней, чем",
+            "подписантов года",
+            active_days,
+            active_days.get(user_id),
+        ),
+        item(
+            "Серия дней с подписью длиннее, чем у",
+            "подписантов года",
+            streaks,
+            streaks.get(user_id),
+        ),
+        item(
+            "Подписывали для большего числа счетов, чем",
+            "подписантов года",
+            breadth,
+            breadth.get(user_id),
+        ),
+        item(
+            "Ваша подпись была решающей чаще, чем у",
+            "подписантов года с тремя и более подписями",
+            decisive,
+            decisive.get(user_id),
+        ),
+        item(
+            "Собрали транзакций в MyMTLWalletBot больше, чем",
+            "пользователей бота в этом году",
+            bot,
+            bot.get(user_id),
+        ),
+        item(
+            "Создали вопросов и чтений D2 больше, чем",
+            "авторов ваших организаций",
+            authors,
+            authors.get(normalize_username(username)),
+        ),
+        item(
+            "Подписывали ночью чаще, чем",
+            "подписантов года",
+            night_share,
+            night_share.get(user_id),
+        ),
+    ]
+    return [candidate for candidate in candidates if candidate]
 
 
 def year_title(stats: dict[str, Any]) -> str:
