@@ -18,7 +18,12 @@ from stellar_sdk import (
 
 from db.sql_models import Alerts, MMWBTransactions, Signatures, Signers, Transactions
 from services import year_stats
-from services.year_stats import collect_year_stats, count_d2_rows, year_title
+from services.year_stats import (
+    collect_year_compare,
+    collect_year_stats,
+    count_d2_rows,
+    year_title,
+)
 
 ISSUER = Keypair.random().public_key
 EURMTL = Asset("EURMTL", ISSUER)
@@ -77,6 +82,12 @@ class Seed:
     def __init__(self, db_session):
         self.db = db_session
         self.signers = {}
+        # публичный ключ → Telegram id: мои ключи — 12, другой — 13; без записи ключ анонимный
+        self.tg = {
+            self.me_a.public_key: 12,
+            self.me_b.public_key: 12,
+            self.other.public_key: 13,
+        }
 
     async def signer(self, key: Keypair, tg_id=None) -> Signers:
         if key.public_key not in self.signers:
@@ -130,10 +141,7 @@ class Seed:
             envelope_xdr, network_passphrase=Network.PUBLIC_NETWORK_PASSPHRASE
         )
         envelope.sign(key)
-        signer = await self.signer(
-            key,
-            12 if key in (self.me_a, self.me_b) else 13 if key is self.other else None,
-        )
+        signer = await self.signer(key, self.tg.get(key.public_key))
         self.db.add(
             Signatures(
                 signature_xdr=envelope.signatures[-1].to_xdr_object().to_xdr(),
@@ -309,6 +317,76 @@ async def seed_year(db_session) -> dict:
     return {**hashes, "source": source}
 
 
+async def compare_seed(db_session) -> None:
+    """Год для сравнения (Telegram id): 12 — я, 13, 14, 15 и ключ без id.
+
+    - 12: подписи через 10, 20, 30 и 40 минут после добавления (медиана 25),
+      одна ночью, три счёта, дни 10–12 марта и 1 апреля (серия 3), из четырёх
+      подписей три решающие — на T3 раньше подписал 13;
+    - 13: задержки 5, 100 и 60 (медиана 60), три счёта, три дня (серия 2),
+      две решающие из трёх — на T5 раньше ключ без id;
+    - 14: две подписи ночью — скорости и решающих их не касаются;
+    - 15: пять подписей, задержки 5–45 (медиана 25 — равная моей), серия 5;
+    - свои транзакции: 12 — 3, 13 — 5, 14 — 1; бот: 12 — 2, 13 — 1, 14 — 4.
+    """
+    seed = Seed(db_session)
+    seed.tg[seed.me_a.public_key] = seed.tg[seed.me_b.public_key] = 12
+    seed.tg[seed.other.public_key] = 13
+    third, fourth = Keypair.random(), Keypair.random()
+    seed.tg[third.public_key], seed.tg[fourth.public_key] = 14, 15
+    me_a, me_b, other, ghost = seed.me_a, seed.me_b, seed.other, seed.ghost
+    accounts = {name: Keypair.random().public_key for name in "ABCDEFGHIJ"}
+    plan = [
+        ("A", (3, 10, 10), [(me_a, (3, 10, 10, 10))]),
+        ("A", (3, 11, 10), [(me_a, (3, 11, 10, 20))]),
+        ("B", (3, 12, 10), [(other, (3, 12, 10, 5)), (me_a, (3, 12, 10, 30))]),
+        ("C", (4, 1, 3), [(me_b, (4, 1, 3, 40))]),
+        ("D", (3, 20, 10), [(ghost, (3, 20, 10, 2)), (other, (3, 20, 11, 40))]),
+        ("E", (3, 21, 10), [(other, (3, 21, 11))]),
+        ("F", (5, 1, 2), [(third, (5, 1, 2, 5))]),
+        ("G", (5, 2, 2), [(third, (5, 2, 2, 5))]),
+        ("H", (6, 1, 10), [(fourth, (6, 1, 10, 5))]),
+        ("H", (6, 2, 10), [(fourth, (6, 2, 10, 15))]),
+        ("I", (6, 3, 10), [(fourth, (6, 3, 10, 25))]),
+        ("I", (6, 4, 10), [(fourth, (6, 4, 10, 35))]),
+        ("J", (6, 5, 10), [(fourth, (6, 5, 10, 45))]),
+    ]
+    source = Keypair.random().public_key
+    for sequence, (account, added, signatures) in enumerate(plan, start=1):
+        xdr = build(source, sequence, pay(Keypair.random().public_key, "1"))
+        tx_hash = await seed.transaction(
+            xdr,
+            added=datetime(2026, *added),
+            state=1,
+            sources=snapshot(
+                (accounts[account], 1, [(key, 1) for key, _ in signatures])
+            ),
+        )
+        for key, at in signatures:
+            await seed.signature(xdr, tx_hash, key, datetime(2026, *at))
+    for owner_id, count in ((12, 3), (13, 5), (14, 1)):
+        for offset in range(count):
+            await seed.transaction(
+                build(
+                    source,
+                    100 + owner_id * 10 + offset,
+                    pay(Keypair.random().public_key, "1"),
+                ),
+                added=datetime(2026, 7, 1 + offset),
+                state=1,
+                sources=snapshot((source, 1, [(other, 1)])),
+                owner_id=owner_id,
+            )
+    for tg_id, count in ((12, 2), (13, 1), (14, 4)):
+        for offset in range(count):
+            db_session.add(
+                MMWBTransactions(
+                    tg_id=tg_id, json="{}", dt=datetime(2026, 8, 1 + offset)
+                )
+            )
+    await db_session.commit()
+
+
 async def login(client, user_id, username):
     async with client.session_transaction() as session:
         session["user_id"] = user_id
@@ -382,6 +460,73 @@ async def test_amounts_count_path_payments_to_destination(db_session):
 
 
 @pytest.mark.asyncio
+async def test_compare_tells_share_of_users_with_worse_value(db_session):
+    await compare_seed(db_session)
+
+    compare = await collect_year_compare(
+        db_session, 12, {"test": 2, "alpha": 5, "beta": 1}, "@Test"
+    )
+
+    # (строка, % тех, кто хуже, размер группы); при равенстве (медиана 15-го
+    # равна моей) хуже не считается.
+    assert [(item["label"], item["percent"], item["total"]) for item in compare] == [
+        ("Подписали больше, чем", 66.7, 4),  # у 13 и 14 меньше
+        (
+            "Подписываете быстрее, чем",
+            50.0,
+            3,
+        ),  # группа 12, 13, 15; медленнее только 13
+        ("Добавили транзакций больше, чем", 50.0, 3),  # меньше только у 14
+        ("Подписывали в большем числе дней, чем", 66.7, 4),
+        ("Серия дней с подписью длиннее, чем у", 66.7, 4),
+        ("Подписывали для большего числа счетов, чем", 33.3, 4),  # меньше только у 14
+        (
+            "Ваша подпись была решающей чаще, чем у",
+            50.0,
+            3,
+        ),  # 2/3 у 13 против 3/4 у меня
+        ("Собрали транзакций в MyMTLWalletBot больше, чем", 50.0, 3),
+        ("Создали вопросов и чтений D2 больше, чем", 50.0, 3),
+        ("Подписывали ночью чаще, чем", 66.7, 4),  # 1/4 против 0 у 13 и 15
+    ]
+    assert all(item["who"] for item in compare)
+
+
+@pytest.mark.asyncio
+async def test_compare_leaves_out_rates_of_users_with_few_signatures(db_session):
+    await compare_seed(db_session)
+
+    compare = await collect_year_compare(db_session, 14, {}, "third")
+
+    labels = [item["label"] for item in compare]
+    assert "Подписали больше, чем" in labels
+    assert "Подписываете быстрее, чем" not in labels  # двух подписей мало для медианы
+    assert "Ваша подпись была решающей чаще, чем у" not in labels
+    least = next(item for item in compare if item["label"] == "Подписали больше, чем")
+    assert least["percent"] == 0.0  # меньше двух подписей ни у кого
+
+
+@pytest.mark.asyncio
+async def test_compare_is_empty_when_there_is_nobody_to_compare(db_session):
+    await compare_seed(db_session)
+    assert await collect_year_compare(db_session, 99, {}, "nobody") == []
+
+    alone = Seed(db_session)
+    source = Keypair.random().public_key
+    xdr = build(source, 1, pay(Keypair.random().public_key, "1"))
+    tx_hash = await alone.transaction(
+        xdr,
+        added=datetime(2026, 3, 1),
+        state=1,
+        sources=snapshot((source, 1, [(alone.me_a, 1)])),
+    )
+    await alone.signature(xdr, tx_hash, alone.me_a, datetime(2026, 3, 1, 1))
+    await db_session.commit()
+
+    assert await collect_year_compare(db_session, 77, {}, "alone") == []
+
+
+@pytest.mark.asyncio
 async def test_year_is_empty_for_user_without_activity(db_session):
     await seed_year(db_session)
 
@@ -423,6 +568,7 @@ async def test_page_shows_my_numbers(client, db_session, d2_stand):
     assert card(body, "Добавили транзакций") == "3"
     assert card(body, "Собрали транзакций в MyMTLWalletBot") == "2"
     assert "123\u00a0456\u00a0790" in body and ">XLM<" in body
+    assert "Сравнение с другими" in body and "Подписали больше, чем" in body
     assert "Прочих операций — 1" in body
 
 
