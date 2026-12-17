@@ -21,6 +21,7 @@ import routers.token
 import routers.remote
 import routers.sign_tools
 import routers.web_editor
+import routers.year_stats
 import routers.grist
 import routers.rely
 from other.config_reader import config, update_test_user
@@ -64,6 +65,7 @@ app.register_blueprint(routers.mcp.blueprint)
 app.register_blueprint(routers.mmwb.blueprint)
 app.register_blueprint(routers.grist.blueprint)
 app.register_blueprint(routers.rely.blueprint)
+app.register_blueprint(routers.year_stats.blueprint)
 
 # @app.context_processor
 # def inject_assets():

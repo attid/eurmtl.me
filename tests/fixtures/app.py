@@ -39,6 +39,7 @@ async def app(db_pool):
     from routers.agent_login import blueprint as agent_login_bp
     from routers.token import blueprint as api_token_bp
     from routers.mcp import blueprint as mcp_bp
+    from routers.year_stats import blueprint as year_stats_bp
 
     # Calculate root path
     root_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
@@ -67,6 +68,7 @@ async def app(db_pool):
     app.register_blueprint(agent_login_bp)
     app.register_blueprint(api_token_bp)
     app.register_blueprint(mcp_bp)
+    app.register_blueprint(year_stats_bp)
 
     # Use REAL db_pool (SQLite in-memory) instead of mock
     app.db_pool = db_pool
