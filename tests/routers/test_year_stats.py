@@ -40,6 +40,18 @@ def pay(destination, amount, asset=None):
     )
 
 
+def path_receive(destination, send_asset, send_max, dest_asset, dest_amount):
+    return lambda builder: builder.append_path_payment_strict_receive_op(
+        destination, send_asset, send_max, dest_asset, dest_amount, [Asset.native()]
+    )
+
+
+def path_send(destination, send_asset, send_amount, dest_asset, dest_min):
+    return lambda builder: builder.append_path_payment_strict_send_op(
+        destination, send_asset, send_amount, dest_asset, dest_min, [Asset.native()]
+    )
+
+
 def snapshot(*accounts) -> str:
     """Снимок подписантов: accounts — (адрес, порог, [(ключ, вес)])."""
     return json.dumps(
@@ -333,6 +345,40 @@ async def test_stats_from_database(db_session):
     assert stats["other_ops"] == 1
     assert stats["keys"] == 2 and stats["top_key"] == (Seed.me_a.public_key, 3)
     assert stats["bot"] == 2 and stats["alerts"] == 1
+
+
+@pytest.mark.asyncio
+async def test_amounts_count_path_payments_to_destination(db_session):
+    """Path-платежи считаются стороне получателя: строгий приём — dest_amount,
+    строгий отпуск — dest_min. В проде страница падала на несуществующем
+    destination_asset: ветка была без теста."""
+    seed = Seed(db_session)
+    source = Keypair.random().public_key
+    dest = Keypair.random().public_key
+    usd = Asset("USD", ISSUER)
+    xdr = build(
+        source,
+        1,
+        pay(dest, "100"),
+        path_receive(dest, EURMTL, "10", usd, "2"),
+        path_send(dest, EURMTL, "5", usd, "1.5"),
+        lambda builder: builder.append_create_account_op(
+            Keypair.random().public_key, "50"
+        ),
+    )
+    tx_hash = await seed.transaction(
+        xdr,
+        added=datetime(2026, 7, 1, 10, 0),
+        state=2,
+        sources=snapshot((source, 1, [(seed.me_a, 1)])),
+    )
+    await seed.signature(xdr, tx_hash, seed.me_a, datetime(2026, 7, 1, 11, 0))
+    await db_session.commit()
+
+    stats = await collect_year_stats(db_session, 12)
+
+    assert stats["amounts"] == [("USD", "3.5"), ("XLM", "150")]
+    assert stats["other_ops"] == 0
 
 
 @pytest.mark.asyncio
