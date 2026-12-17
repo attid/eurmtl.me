@@ -157,12 +157,13 @@ def _payments(body: str | None) -> tuple[list[tuple[str, Decimal]], int]:
         elif isinstance(operation, CreateAccount):
             payments.append(("XLM", Decimal(operation.starting_balance)))
         elif isinstance(operation, (PathPaymentStrictSend, PathPaymentStrictReceive)):
-            payments.append(
-                (
-                    _asset_label(operation.destination_asset),
-                    Decimal(operation.destination_amount),
-                )
+            # Сторона получателя: строгий приём — dest_amount, строгий отпуск — dest_min.
+            received = (
+                operation.dest_amount
+                if isinstance(operation, PathPaymentStrictReceive)
+                else operation.dest_min
             )
+            payments.append((_asset_label(operation.dest_asset), Decimal(received)))
         else:
             others += 1
     return payments, others
