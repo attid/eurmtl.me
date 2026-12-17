@@ -1,0 +1,100 @@
+{% extends 'tabler_base.html' %}
+
+{% block page_title %}Итоги 2026{% endblock %}
+
+{% block analytics_head %}{% endblock %}
+{% block analytics_body %}
+<div aria-hidden="true"><img src="https://mc.yandex.ru/watch/95900394" referrerpolicy="no-referrer-when-downgrade" style="position:absolute; left:-9999px;" alt=""></div>
+{% endblock %}
+
+{# Карточка-число: подпись сверху, число крупно, пояснение мелким. #}
+{% macro stat(value, caption, detail=None) %}
+<div class="col-6 col-lg-3">
+    <div class="card h-100">
+        <div class="card-body">
+            <div class="subheader">{{ caption }}</div>
+            <div class="h2 mb-0">{{ value }}</div>
+            {% if detail %}<div class="text-secondary mt-1">{{ detail|safe }}</div>{% endif %}
+        </div>
+    </div>
+</div>
+{% endmacro %}
+
+{% macro short(address) %}<a href="https://viewer.eurmtl.me/account/{{ address }}" target="_blank" title="{{ address }}">{{ address[:5] }}…{{ address[-5:] }}</a>{% endmacro %}
+
+{# Страница личная: гостю — только заглушка, чисел и редиректа нет. #}
+{% block content %}
+<div class="page-header d-print-none mb-4">
+    <div class="row g-2 align-items-center">
+        <div class="col">
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+                <h1 class="page-title">Ваш 2026 год</h1>
+                {% if authorized %}<span class="badge bg-green-lt">{{ title }}</span>{% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+{% if not authorized %}
+<div class="card">
+    <div class="card-body">
+        <h2 class="card-title mb-0">Вы не авторизованы</h2>
+    </div>
+</div>
+{% else %}
+<div class="row row-cards">
+    {{ stat(signed_transactions, 'Подписали транзакций', 'подписей — ' ~ signatures if signatures != signed_transactions) }}
+    {{ stat('%.1f'|format(share)|replace('.', ',') ~ ' %', 'Доля всех подписей года', 'из ' ~ total_label ~ ' на сайте') if share is not none }}
+    {{ stat(place ~ '-е из ' ~ signers, 'Место среди подписантов года') if place }}
+    {{ stat(closing, 'Сколько раз ваша подпись сделала транзакцию готовой') }}
+    {{ stat(signed_transactions, 'Подписанные транзакции', 'отправлены ' ~ sent ~ ' · ждут ' ~ waiting ~ ' · отменены или не исполнены ' ~ failed) }}
+    {{ stat(short(account[0]), 'Чаще всего подписывали для', 'транзакций: ' ~ account[1]) if account }}
+    {{ stat(avg_delay, 'От добавления до вашей подписи', 'в среднем · рекорд ' ~ min_delay) if avg_delay }}
+    {{ stat(daytime, 'Чаще всего подписывали') if daytime }}
+    {{ stat(first_date, 'Первая подпись года', 'последняя — ' ~ last_date) if first_date }}
+    {{ stat(streak, 'Серия дней с подписью подряд') }}
+
+    <div class="col-12">
+        <div class="card">
+            <div class="card-body">
+                <div class="subheader mb-3">Подписи по месяцам</div>
+                {% set top = months|max if months|max > 0 else 1 %}
+                <div class="d-flex align-items-end gap-2" style="height: 120px">
+                    {% for count in months %}
+                    <div class="flex-fill text-center h-100">
+                        <div class="d-flex flex-column justify-content-end h-100">
+                            <div class="small text-secondary">{{ count if count }}</div>
+                            <div class="bg-blue-lt rounded" style="height: {{ (100 * count / top)|round(1) }}%"></div>
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+                <div class="d-flex gap-2 mt-1">
+                    {% for label in ['Янв', 'Фев', 'Мар', 'Апр', 'Май', 'Июн', 'Июл', 'Авг', 'Сен', 'Окт', 'Ноя', 'Дек'] %}
+                    <div class="flex-fill text-center small text-secondary">{{ label }}</div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+    </div>
+
+    {{ stat(added, 'Добавили транзакций', 'отправлены ' ~ added_sent ~ ' · ждут ' ~ added_waiting ~ ' · отменены или не исполнены ' ~ added_failed) }}
+    {{ stat(added_signers, 'Подписантов в них') }}
+    {{ stat(added_d2, 'Из них — чтения D2') }}
+    {{ stat(keys, 'Ключей у вас', 'самый активный — ' ~ short(top_key[0]) ~ ' · подписей: ' ~ top_key[1]) if top_key }}
+    {{ stat(bot, 'Собрали транзакций в MyMTLWalletBot') }}
+    {{ stat(alerts, 'Следите за транзакциями') }}
+    {{ stat(d2_created, 'Создали вопросов и чтений D2') }}
+</div>
+{% if amounts or other_ops %}
+<div class="card mt-3">
+    <div class="card-body">
+        <div class="subheader">Через отправленные транзакции, которые вы подписали или добавили, прошло</div>
+        {% for label, amount in amounts %}
+        <div class="d-flex justify-content-between"><span>{{ label }}</span><span>{{ amount }}</span></div>
+        {% endfor %}
+        {% if other_ops %}<div class="text-secondary mt-1">Прочих операций — {{ other_ops }}</div>{% endif %}
+    </div>
+</div>
+{% endif %}
+{% endif %}
+{% endblock %}
