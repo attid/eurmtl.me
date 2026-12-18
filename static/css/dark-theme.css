@@ -256,3 +256,43 @@ body[data-bs-theme=dark] ::selection {
   background-color: #9ec1ff;
   color: #111214;
 }
+
+/* 7. Остатки светлой темы в компонентах Tabler (решение владельца 2026-12-18, по
+   жалобам на светлые пятна).
+
+   Строки таблиц с вариантами — подписавшие / ждущие / не подписавшие на странице
+   транзакции, текущее чтение в редакторе D2: Tabler красит их светлыми заливками и
+   полосами и в тёмной теме. Здесь — полупрозрачный оттенок цвета строки, текст и
+   полосы обычные. */
+body[data-bs-theme=dark] :is(.table-primary, .table-secondary, .table-success, .table-info, .table-warning, .table-danger, .table-light) {
+  --tblr-table-color: var(--tblr-body-color);
+  --tblr-table-striped-color: var(--tblr-body-color);
+  --tblr-table-active-color: var(--tblr-body-color);
+  --tblr-table-hover-color: var(--tblr-body-color);
+  --tblr-table-bg: rgba(var(--tblr-table-tint), .16);
+  --tblr-table-striped-bg: rgba(var(--tblr-table-tint), .11);
+  --tblr-table-active-bg: rgba(var(--tblr-table-tint), .2);
+  --tblr-table-hover-bg: rgba(var(--tblr-table-tint), .22);
+  --tblr-table-border-color: rgba(var(--tblr-table-tint), .3);
+}
+body[data-bs-theme=dark] .table-primary { --tblr-table-tint: var(--tblr-primary-rgb); }
+body[data-bs-theme=dark] .table-secondary { --tblr-table-tint: var(--tblr-secondary-rgb); }
+body[data-bs-theme=dark] .table-success { --tblr-table-tint: var(--tblr-success-rgb); }
+body[data-bs-theme=dark] .table-info { --tblr-table-tint: var(--tblr-info-rgb); }
+body[data-bs-theme=dark] .table-warning { --tblr-table-tint: var(--tblr-warning-rgb); }
+body[data-bs-theme=dark] .table-danger { --tblr-table-tint: var(--tblr-danger-rgb); }
+body[data-bs-theme=dark] .table-light { --tblr-table-tint: var(--tblr-light-rgb); }
+
+/* Ссылки-кнопки: Tabler прибивает им светло-синий #0054a6 уже после переменной —
+   в тёмной теме это тёмное на тёмном («Clear» на SeaLedBox, в Лабе, в окнах D2). */
+body[data-bs-theme=dark] .btn-link { color: var(--tblr-link-color); }
+body[data-bs-theme=dark] .btn-link:hover,
+body[data-bs-theme=dark] .btn-link:focus-visible { color: var(--tblr-link-hover-color); }
+
+/* Неактивная страница пагинации («Назад / Вперед» в редакторе D2): Tabler гасит её
+   до тёмно-серого, на тёмном фоне она пропадает. */
+body[data-bs-theme=dark] .page-item.disabled .page-link { color: var(--tblr-secondary-color); }
+
+/* Бейдж на насыщенной заливке («активен» на странице токена): в тёмной теме Tabler
+   даёт ему серый текст — на зелёном он не читается; тёмный текст читается. */
+body[data-bs-theme=dark] .badge.bg-success { color: #111214; }
