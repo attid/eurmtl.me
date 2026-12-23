@@ -1,0 +1,19 @@
+{% extends 'tabler_base.html' %}
+
+{% block page_title %}Create crowdfunding campaign{% endblock %}
+{% block head_scripts %}{{ super() }}<link rel="stylesheet" href="/static/css/crowdfunding.css?20261223">{% endblock %}
+
+{% block content %}
+<section id="cf" data-context='{{ {"prefillUser": prefill_user, "detectedAddress": detected_user_address, "limits": terms.limits if terms else {}} | tojson }}'>
+    <div class="cf-line mb-3">
+        <a href="/contracts/crowdfunding" class="cf-muted">← Crowdfunding</a>
+        {% if network_label %}<span class="badge bg-green-lt">{{ network_label }}</span>{% endif %}
+    </div>
+    {% with embedded=False %}{% include '_crowdfunding_create_form.html' %}{% endwith %}
+</section>
+{% endblock %}
+
+{% block bottom_scripts %}
+{{ super() }}
+<script src="/static/js/crowdfunding.js?20261223"></script>
+{% endblock %}

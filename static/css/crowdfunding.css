@@ -1,0 +1,54 @@
+/* Crowdfunding: factory page, campaign page. Tabler variables, scoped under #cf. */
+#cf [hidden] { display: none !important; }
+#cf .cf-line, #cf .cf-actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+#cf .cf-line { justify-content: space-between; }
+#cf .cf-panel {
+    padding: 1rem;
+    border: 1px solid var(--tblr-border-color, #dce3ec);
+    border-radius: .5rem;
+    background: var(--tblr-bg-surface-secondary, #f6f8fb);
+}
+#cf .cf-card { box-shadow: none; }
+#cf .cf-card + .cf-card { margin-top: .75rem; }
+#cf .cf-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .875rem; }
+#cf .cf-stat { display: flex; flex-direction: column; gap: .125rem; min-width: 0; }
+#cf .cf-stat small { color: var(--tblr-secondary, #66778d); }
+#cf .cf-stat b { font-size: 1.05rem; }
+#cf .cf-amount { font-size: 1.75rem; font-weight: 600; letter-spacing: -.02em; }
+#cf .cf-track { height: .6rem; border-radius: .5rem; background: #e9eef5; margin: .75rem 0 1rem; overflow: hidden; }
+#cf .cf-fill { height: 100%; border-radius: .5rem; background: var(--tblr-primary, #206bc4); }
+#cf .cf-fill.cf-full { background: var(--tblr-success, #2fb344); }
+#cf .cf-check { color: var(--tblr-success, #2fb344); font-weight: 700; margin-right: .4rem; }
+#cf .cf-info { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(0, 2fr); gap: .4rem .75rem; margin-top: .75rem; }
+#cf .cf-info > span:nth-child(odd) { color: var(--tblr-secondary, #637791); }
+#cf .cf-number {
+    padding: .3rem .55rem;
+    font-size: .8rem;
+    font-weight: 600;
+    border-radius: .375rem;
+    background: rgba(32, 107, 196, .10);
+    color: var(--tblr-primary, #206bc4);
+}
+#cf .btn.cf-link { border: 0; background: transparent; color: var(--tblr-primary, #206bc4); padding: 0; box-shadow: none; }
+#cf .btn.cf-link:hover { background: transparent; text-decoration: underline; color: var(--tblr-primary, #206bc4); }
+#cf .cf-name { font-size: 1.05rem; font-weight: 600; text-align: left; }
+#cf .cf-muted { color: var(--tblr-secondary, #66778d); }
+#cf .cf-empty { color: var(--tblr-secondary, #637791); }
+#cf .cf-address { overflow-wrap: anywhere; }
+#cf .cf-money { position: relative; flex: 1; min-width: 0; }
+#cf .cf-money input { padding-right: 5rem; }
+#cf .cf-money span { position: absolute; right: .75rem; top: .55rem; color: var(--tblr-secondary, #66778d); pointer-events: none; }
+#cf .cf-field { display: flex; gap: .5rem; }
+#cf .cf-field > .btn { white-space: nowrap; }
+#cf .cf-explanation { margin-top: .6rem; }
+#cf .cf-sign { margin-top: 1rem; }
+#cf .cf-hr { border: 0; border-top: 1px solid var(--tblr-border-color, #e4e9ef); margin: 1rem 0; }
+#cf .form-label { margin-bottom: .25rem; }
+#cf summary { cursor: pointer; font-weight: 500; }
+#cf details[open] summary { margin-bottom: .5rem; }
+#cf .cf-badge-done { background: var(--tblr-success-lt, #e3f5e8); color: var(--tblr-success, #238636); }
+#cf .cf-badge-wait { background: var(--tblr-warning-lt, #fff2d9); color: var(--tblr-warning, #ae6900); }
+@media (max-width: 620px) {
+    #cf .cf-amount { font-size: 1.4rem; }
+    #cf .cf-actions > .btn { flex-grow: 1; }
+}

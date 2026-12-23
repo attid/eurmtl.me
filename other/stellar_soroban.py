@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 
 import aiohttp
 from loguru import logger
 from stellar_sdk import (
     Account,
+    Address,
     Network,
     SorobanServer,
     TransactionBuilder,
@@ -15,6 +17,7 @@ from stellar_sdk import (
     xdr as stellar_xdr,
 )
 from stellar_sdk.sep import stellar_uri
+from stellar_sdk.soroban_data_builder import SorobanDataBuilder
 
 from other.cache_tools import async_cache_with_ttl
 
@@ -53,6 +56,16 @@ async def _post_json_rpc(url: str, payload: dict) -> dict:
         async with session.post(url, json=payload) as response:
             data = await response.json()
             return {"status": response.status, "data": data}
+
+
+def _rpc_result(response: dict) -> dict:
+    """JSON-RPC отвечает кодом 200 и с ошибкой в теле — поднимаем её текстом."""
+    if response["status"] != 200:
+        raise ValueError(str(response["data"]))
+    data = response["data"]
+    if isinstance(data, dict) and "error" in data:
+        raise ValueError(str(data["error"].get("message", data["error"])))
+    return data.get("result", {})
 
 
 async def read_contract_value(
@@ -170,13 +183,14 @@ async def prepare_contract_transaction_uri(
     signer_secret: str,
     token_contract_id: str | None = None,
     approve_expiration_ledger_offset: int = 1000,
+    network_passphrase: str = Network.PUBLIC_NETWORK_PASSPHRASE,
 ) -> dict:
     server = SorobanServer(rpc_url)
     source_account = server.load_account(source_account_id)
     builder = TransactionBuilder(
         source_account=source_account,
         base_fee=10_000,
-        network_passphrase=Network.PUBLIC_NETWORK_PASSPHRASE,
+        network_passphrase=network_passphrase,
     )
     if token_contract_id:
         latest_ledger_response = server.get_latest_ledger()
@@ -258,6 +272,7 @@ async def prepare_contract_transaction_uri(
         callback=callback_url,
         origin_domain=origin_domain,
         message=message,
+        network_passphrase=network_passphrase,
     )
     transaction_uri.sign(signer_secret)
     return {
@@ -266,18 +281,189 @@ async def prepare_contract_transaction_uri(
     }
 
 
+async def read_contract_instance_wasm_hash(rpc_url: str, contract_id: str) -> str:
+    """Hash wasm, из которого собран контракт: читается из его записи инстанса.
+
+    Нужен для ручного footprint'а (см. prepare_contract_transaction_uri_with_footprint):
+    код исполняемого контракта должен быть в read_only, а сам контракт свой
+    hash не отдаёт."""
+    ledger_key = stellar_xdr.LedgerKey(
+        type=stellar_xdr.LedgerEntryType.CONTRACT_DATA,
+        contract_data=stellar_xdr.LedgerKeyContractData(
+            contract=Address(contract_id).to_xdr_sc_address(),
+            key=stellar_xdr.SCVal(
+                type=stellar_xdr.SCValType.SCV_LEDGER_KEY_CONTRACT_INSTANCE
+            ),
+            durability=stellar_xdr.ContractDataDurability.PERSISTENT,
+        ),
+    )
+    response = await _post_json_rpc(
+        rpc_url,
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "getLedgerEntries",
+            "params": {"keys": [ledger_key.to_xdr()]},
+        },
+    )
+    entries = _rpc_result(response).get("entries", [])
+    if not entries:
+        raise ValueError("Contract instance entry not found")
+
+    entry = stellar_xdr.LedgerEntryData.from_xdr_bytes(
+        base64.b64decode(entries[0]["xdr"])
+    )
+    try:
+        return entry.contract_data.val.instance.executable.wasm_hash.hash.hex()
+    except AttributeError as exc:
+        raise ValueError("Contract is not a wasm contract") from exc
+
+
+async def read_network_health(rpc_url: str) -> dict:
+    """Окно леджеров узла RPC: oldestLedger, latestLedger, latestLedgerCloseTime."""
+    response = await _post_json_rpc(
+        rpc_url, {"jsonrpc": "2.0", "id": 1, "method": "getHealth"}
+    )
+    return _rpc_result(response)
+
+
+async def read_contract_events(
+    rpc_url: str,
+    contract_id: str,
+    topic_symbol: str,
+    start_ledger: int,
+    end_ledger: int | None = None,
+    cursor: str | None = None,
+) -> dict:
+    """Страница событий контракта с темой `topic_symbol` (getEvents).
+
+    Тема — symbol в snake_case, как её называет контракт (`invested`).
+    `start_ledger` включительно, `end_ledger` нет; при `cursor` границы не нужны."""
+    pagination = {"limit": 1000}
+    params = {
+        "filters": [
+            {
+                "type": "contract",
+                "contractIds": [contract_id],
+                "topics": [[scval.to_symbol(topic_symbol).to_xdr()]],
+            }
+        ],
+        "pagination": pagination,
+    }
+    if cursor:
+        pagination["cursor"] = cursor
+    else:
+        params["startLedger"] = start_ledger
+    if end_ledger is not None and not cursor:
+        params["endLedger"] = end_ledger
+    response = await _post_json_rpc(
+        rpc_url, {"jsonrpc": "2.0", "id": 1, "method": "getEvents", "params": params}
+    )
+    return _rpc_result(response)
+
+
+async def prepare_contract_transaction_uri_with_footprint(
+    rpc_url: str,
+    contract_id: str,
+    function_name: str,
+    source_account_id: str,
+    parameters: list,
+    footprint_read_only: list,
+    footprint_read_write: list,
+    resources: dict,
+    callback_url: str,
+    message: str,
+    origin_domain: str,
+    signer_secret: str,
+    network_passphrase: str = Network.PUBLIC_NETWORK_PASSPHRASE,
+) -> dict:
+    """Транзакция без simulateTransaction: footprint и ресурсы заданы вручную.
+
+    Нужен там, где контракт разворачивает контракт: 22.12.2026 публичный RPC
+    testnet падал на симуляции такого вызова, а сеть саму транзакцию принимает.
+    Маршруты сайта через симуляцию; функция осталась как запасной путь на случай,
+    если RPC снова перестанет симулировать. `resources` — instructions,
+    disk_read_bytes, write_bytes, resource_fee."""
+    server = SorobanServer(rpc_url)
+    source_account = server.load_account(source_account_id)
+    envelope = (
+        TransactionBuilder(
+            source_account=source_account,
+            base_fee=10_000,
+            network_passphrase=network_passphrase,
+        )
+        .append_invoke_contract_function_op(
+            contract_id=contract_id,
+            function_name=function_name,
+            parameters=parameters,
+        )
+        .set_timeout(PREPARED_TRANSACTION_TIMEOUT_SECONDS)
+        .build()
+    )
+    transaction = envelope.transaction
+    invoke_args = transaction.operations[0].host_function.invoke_contract
+    transaction.operations[0].auth = [
+        stellar_xdr.SorobanAuthorizationEntry(
+            credentials=stellar_xdr.SorobanCredentials(
+                type=stellar_xdr.SorobanCredentialsType.SOROBAN_CREDENTIALS_SOURCE_ACCOUNT
+            ),
+            root_invocation=stellar_xdr.SorobanAuthorizedInvocation(
+                function=stellar_xdr.SorobanAuthorizedFunction(
+                    type=stellar_xdr.SorobanAuthorizedFunctionType.SOROBAN_AUTHORIZED_FUNCTION_TYPE_CONTRACT_FN,
+                    contract_fn=copy.deepcopy(invoke_args),
+                ),
+                sub_invocations=[],
+            ),
+        )
+    ]
+    transaction.soroban_data = (
+        SorobanDataBuilder()
+        .set_resource_fee(resources["resource_fee"])
+        .set_read_only(footprint_read_only)
+        .set_read_write(footprint_read_write)
+        .set_resources(
+            resources["instructions"],
+            resources["disk_read_bytes"],
+            resources["write_bytes"],
+        )
+        .build()
+    )
+    transaction.fee += resources["resource_fee"]
+    logger.info(
+        "Preparing Soroban transaction with manual footprint: contract_id={} function={} source={} callback={} tx_xdr={} ",
+        contract_id,
+        function_name,
+        source_account_id,
+        callback_url,
+        envelope.to_xdr(),
+    )
+    transaction_uri = stellar_uri.TransactionStellarUri(
+        transaction_envelope=envelope,
+        callback=callback_url,
+        origin_domain=origin_domain,
+        message=message,
+        network_passphrase=network_passphrase,
+    )
+    transaction_uri.sign(signer_secret)
+    return {
+        "uri": transaction_uri.to_uri(),
+        "xdr": envelope.to_xdr(),
+    }
+
+
 async def submit_signed_transaction(
     rpc_url: str,
     signed_xdr: str,
     poll_attempts: int = SUBMIT_TRANSACTION_POLL_ATTEMPTS,
     poll_interval_seconds: float = SUBMIT_TRANSACTION_POLL_INTERVAL_SECONDS,
+    network_passphrase: str = Network.PUBLIC_NETWORK_PASSPHRASE,
 ) -> dict:
     """Параметры опроса — чтобы тест не ждал продовые 10 × 1 с реального sleep."""
     try:
         server = SorobanServer(rpc_url)
         transaction = TransactionEnvelope.from_xdr(
             signed_xdr,
-            Network.PUBLIC_NETWORK_PASSPHRASE,
+            network_passphrase,
         )
         send_response = server.send_transaction(transaction)
         tx_hash = getattr(send_response, "hash", "") or ""

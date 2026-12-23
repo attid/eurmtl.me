@@ -4,6 +4,8 @@ from uuid import uuid4
 
 from cachetools import TTLCache
 
+PUBLIC_NETWORK_PASSPHRASE = "Public Global Stellar Network ; September 2015"
+
 
 class ContractsFlowService:
     _store = TTLCache(maxsize=512, ttl=60 * 30)
@@ -17,6 +19,8 @@ class ContractsFlowService:
         contract_id: str,
         action_name: str,
         form_data: dict,
+        rpc_url: str = "https://soroban-rpc.mainnet.stellar.gateway.fm",
+        network_passphrase: str = PUBLIC_NETWORK_PASSPHRASE,
     ) -> dict:
         request_id = uuid4().hex
         flow = {
@@ -25,6 +29,8 @@ class ContractsFlowService:
             "contract_id": contract_id,
             "action_name": action_name,
             "form_data": dict(form_data),
+            "rpc_url": rpc_url,
+            "network_passphrase": network_passphrase,
             "status": "created",
             "tx_hash": "",
             "error_message": "",

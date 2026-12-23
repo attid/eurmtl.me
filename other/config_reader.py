@@ -50,6 +50,16 @@ class Settings(BaseSettings):
     telegram_login_client_id: str = ""
     telegram_login_client_secret: SecretStr = SecretStr("")
     telegram_login_redirect_uri: str | None = None
+    # Краудфандинг: фабрика кампаний. Значения по умолчанию — mainnet; на проде
+    # этих параметров в ENV нет и не будет, любое изменение — только через код.
+    # Testnet включается переопределением в локальном запуске.
+    crowdfunding_factory_id: str = (
+        "CDIYTP27M6XV4K2DKLMT3GUR3BFMJV2U74OQIMJX2Q2JUKEEBIXPWGGY"
+    )
+    crowdfunding_rpc_url: str = "https://soroban-rpc.mainnet.stellar.gateway.fm"
+    crowdfunding_network_passphrase: str = (
+        "Public Global Stellar Network ; September 2015"
+    )
 
 
 config = Settings()
