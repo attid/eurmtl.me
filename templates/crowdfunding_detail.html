@@ -1,0 +1,184 @@
+{% extends 'tabler_base.html' %}
+
+{% block page_title %}{{ campaign.summary.name or 'Crowdfunding campaign' if campaign else 'Crowdfunding campaign' }}{% endblock %}
+{% block head_scripts %}{{ super() }}<link rel="stylesheet" href="/static/css/crowdfunding.css?20261223">{% endblock %}
+
+{% block content %}
+{% if campaign %}{% set s = campaign.summary %}{% set done = s.status in ('paid', 'closed') or s.is_full %}
+{% set waiting = s.status == 'refunding' or (s.status == 'active' and campaign.can_finalize) %}
+<section id="cf" data-context='{{ {"prefillUser": prefill_user, "detectedAddress": detected_user_address, "deposit": campaign.deposit_display} | tojson }}'>
+    <div class="cf-line">
+        <a href="/contracts/crowdfunding" class="cf-muted">← Crowdfunding</a>
+        <span class="badge bg-green-lt">{{ network_label }}</span>
+    </div>
+    <div class="cf-line mt-3">
+        <h2 class="m-0">{{ s.name or 'Unnamed campaign' }}</h2>
+        <span class="badge {{ 'cf-badge-done' if done else ('cf-badge-wait' if waiting else 'bg-green-lt') }}">{{ s.status_label }}</span>
+    </div>
+    {% if s.description %}<p class="cf-muted mt-2 mb-0">{{ s.description }}</p>{% endif %}
+
+    <div class="card cf-card">
+        <div class="card-body">
+            <div class="cf-line">
+                <div><span class="cf-amount">{{ s.total_display }}</span> <b>EURMTL</b> <span class="cf-muted">of {{ s.target_display }}</span></div>
+                <b class="{{ 'text-success' if done else 'text-primary' }}" style="font-size:1.25rem">{{ s.progress_percent }}%</b>
+            </div>
+            <div class="cf-track"><div class="cf-fill {{ 'cf-full' if done }}" style="width: {{ s.progress_percent }}%"></div></div>
+            <div class="cf-grid">
+                <div class="cf-stat"><small>Investors</small><b>{{ s.investor_count }}</b></div>
+                <div class="cf-stat"><small>Deadline</small><b data-cf-time="{{ s.deadline }}" data-cf-time-exact="{{ s.deadline_display }}">{{ s.deadline_display }}</b></div>
+                <div class="cf-stat">
+                    {% if s.status == 'paid' %}<small>Paid out</small><b>{{ s.total_display }} EURMTL</b>
+                    {% elif s.status == 'refunding' %}<small>Refundable</small><b>{{ s.total_display }} EURMTL</b>
+                    {% elif s.status == 'closed' %}<small>Refunds</small><b>complete</b>
+                    {% else %}<small>Remaining</small><b>{{ 'no cap' if s.allow_oversubscription else s.remaining_display ~ ' EURMTL' }}</b>{% endif %}
+                </div>
+            </div>
+            <hr class="cf-hr">
+            <div><span class="cf-check">✓</span>{{ 'Paid out even if the target is not reached' if s.force_payout else 'Refund if the target is not reached' }}</div>
+            <div class="mt-1"><span class="cf-check">✓</span>{{ 'Investments continue above the target' if s.allow_oversubscription else 'Investments capped at ' ~ s.target_display ~ ' EURMTL' }}</div>
+        </div>
+    </div>
+
+    {% if investor_address %}
+    <div class="cf-line px-1"><span class="cf-muted">Your contribution</span><b>{{ campaign.deposit_display }} EURMTL</b></div>
+    {% endif %}
+
+    {% set address_field %}
+    <label class="form-label" for="cf-user">Your Stellar address</label>
+    <div class="cf-field mb-2">
+        <input class="form-control" id="cf-user" name="user" value="{{ prefill_user }}" required>
+        <button type="button" class="btn" data-cf-fill="cf-user">My address</button>
+        <button type="button" class="btn" data-cf-check="cf-user">Check contribution</button>
+    </div>
+    {% endset %}
+
+    {% if s.status == 'active' and campaign.can_invest %}
+    <div class="card cf-card" data-cf-state="invest">
+        <div class="card-body">
+            <div class="cf-line mb-2"><h3 class="m-0">Invest</h3><span class="badge bg-blue-lt">{{ 'no cap' if s.allow_oversubscription else s.remaining_display ~ ' EURMTL available' }}</span></div>
+            <form data-cf-prepare="/contracts/crowdfunding/{{ campaign.address }}/actions/invest/prepare" data-cf-panel="cf-sign-invest" data-cf-error="cf-error">
+                {{ address_field }}
+                <label class="form-label" for="cf-amount">Amount</label>
+                <div class="cf-field">
+                    <div class="cf-money"><input class="form-control" id="cf-amount" name="amount" inputmode="decimal" placeholder="0.00" required><span>EURMTL</span></div>
+                    {% if not s.allow_oversubscription %}<button type="button" class="btn" data-cf-max="cf-amount" data-cf-max-value="{{ s.remaining_display }}">Max</button>{% endif %}
+                    <button type="submit" class="btn btn-primary">Invest →</button>
+                </div>
+            </form>
+            <div class="alert alert-danger mt-2 mb-0" id="cf-error" hidden></div>
+            {% set panel_id = 'cf-sign-invest' %}{% include '_crowdfunding_sign_panel.html' %}
+        </div>
+    </div>
+    {% elif s.status == 'active' and campaign.can_finalize %}
+    <div class="card cf-card" data-cf-state="finalize">
+        <div class="card-body">
+            {% if s.is_full %}
+            <h3 class="text-success m-0">✓ Target reached</h3>
+            <p class="cf-muted mt-2 mb-0">This campaign is fully funded. Anyone can finalize it now — the whole balance goes to the beneficiary — or it can wait until the deadline.</p>
+            {% elif s.force_payout %}
+            <h3 class="m-0">Finalize campaign</h3>
+            <p class="cf-muted mt-2 mb-0">The deadline has passed. Finalization pays {{ s.total_display }} EURMTL to the beneficiary, although the target was not reached.</p>
+            {% else %}
+            <h3 class="m-0">Finalize campaign</h3>
+            <p class="cf-muted mt-2 mb-0">The deadline has passed. The target was not reached, so finalization will enable refunds for all investors.</p>
+            {% endif %}
+            <form class="mt-3" data-cf-prepare="/contracts/crowdfunding/{{ campaign.address }}/actions/finalize/prepare" data-cf-panel="cf-sign-finalize" data-cf-error="cf-error" data-cf-reload="yes">
+                {{ address_field }}
+                <div class="cf-actions">
+                    <small class="cf-muted">Anyone can finalize this campaign.</small>
+                    <button type="submit" class="btn btn-primary">Finalize campaign →</button>
+                </div>
+            </form>
+            <div class="alert alert-danger mt-2 mb-0" id="cf-error" hidden></div>
+            {% set panel_id = 'cf-sign-finalize' %}{% include '_crowdfunding_sign_panel.html' %}
+        </div>
+    </div>
+    {% elif s.status == 'refunding' %}
+    <div class="card cf-card" data-cf-state="refund">
+        <div class="card-body">
+            <h3 class="m-0">Claim your refund</h3>
+            <p class="cf-muted mt-2 mb-0">The campaign ended without a payout. Contributions are returned to investors.</p>
+            <form class="mt-3" data-cf-prepare="/contracts/crowdfunding/{{ campaign.address }}/actions/refund/prepare" data-cf-panel="cf-sign-refund" data-cf-error="cf-error" data-cf-reload="yes">
+                {{ address_field }}
+                <div class="cf-actions">
+                    {% if investor_address and campaign.deposit %}<span class="badge bg-blue-lt">Available refund {{ campaign.deposit_display }} EURMTL</span>{% endif %}
+                    <button type="submit" class="btn btn-primary">{% if investor_address and campaign.deposit %}Claim {{ campaign.deposit_display }} EURMTL →{% else %}Claim refund →{% endif %}</button>
+                </div>
+            </form>
+            <div class="alert alert-danger mt-2 mb-0" id="cf-error" hidden></div>
+            {% set panel_id = 'cf-sign-refund' %}{% include '_crowdfunding_sign_panel.html' %}
+            <hr class="cf-hr">
+            <details>
+                <summary>Batch refunds</summary>
+                <p class="cf-muted mt-2 mb-2">Return the deposits of all investors in one chunk of the campaign's investor list: up to {{ campaign.max_refund_batch }} addresses per transaction, {{ campaign.refund_chunk_count }} chunk(s) in total.</p>
+                <form data-cf-prepare="/contracts/crowdfunding/{{ campaign.address }}/actions/refund_chunk/prepare" data-cf-panel="cf-sign-chunk" data-cf-error="cf-error-chunk" data-cf-reload="yes">
+                    <label class="form-label" for="cf-user-chunk">Your Stellar address · anyone may return the deposits</label>
+                    <div class="cf-field mb-2">
+                        <input class="form-control" id="cf-user-chunk" name="user" value="{{ prefill_user }}" required>
+                        <button type="button" class="btn" data-cf-fill="cf-user-chunk">My address</button>
+                    </div>
+                    <label class="form-label" for="cf-chunk">Chunk</label>
+                    <div class="cf-field">
+                        <select class="form-select" id="cf-chunk" name="chunk" style="max-width:10rem">
+                            {% for n in range(campaign.refund_chunk_count) %}<option value="{{ n }}">{{ n }}</option>{% endfor %}
+                        </select>
+                        <button type="submit" class="btn btn-primary">Refund chunk →</button>
+                    </div>
+                </form>
+                <div class="alert alert-danger mt-2 mb-0" id="cf-error-chunk" hidden></div>
+                {% set panel_id = 'cf-sign-chunk' %}{% include '_crowdfunding_sign_panel.html' %}
+            </details>
+        </div>
+    </div>
+    {% elif s.status == 'paid' %}
+    <div class="card cf-card" data-cf-state="paid">
+        <div class="card-body">
+            <h3 class="text-success m-0">✓ Campaign completed</h3>
+            <p class="mt-2 mb-1">{{ s.total_display }} EURMTL paid to the beneficiary.</p>
+            <p class="cf-muted cf-address mb-0">{{ s.beneficiary }}</p>
+        </div>
+    </div>
+    {% elif s.status == 'closed' %}
+    <div class="card cf-card" data-cf-state="closed">
+        <div class="card-body">
+            <h3 class="text-success m-0">✓ Refunds complete</h3>
+            <p class="cf-muted mt-2 mb-0">All contributions were returned to investors.</p>
+        </div>
+    </div>
+    {% endif %}
+
+    <div class="card cf-card">
+        <div class="card-body">
+            <details>
+                <summary>Campaign details</summary>
+                <div class="cf-info">
+                    <span>Creator</span><span class="cf-address"><code>{{ s.creator }}</code></span>
+                    <span>Beneficiary</span><span class="cf-address"><code>{{ s.beneficiary }}</code></span>
+                    <span>Created</span><span>{{ s.created_at_display }}</span>
+                    <span>Deadline</span><span>{{ s.deadline_display }}</span>
+                    <span>Above target</span><span>{{ 'investments continue' if s.allow_oversubscription else 'investments stop at the target' }}</span>
+                    <span>Payout</span><span>{{ 'even if the target is not reached' if s.force_payout else 'only if the target is reached, otherwise refunds' }}</span>
+                </div>
+            </details>
+            <hr class="cf-hr">
+            <details>
+                <summary>Contract details</summary>
+                <div class="cf-info">
+                    <span>Campaign</span><span class="cf-address"><code>{{ campaign.address }}</code> <button type="button" class="btn btn-sm" data-cf-copy="{{ campaign.address }}">Copy</button> <a href="https://stellar.expert/explorer/{{ explorer }}/contract/{{ campaign.address }}" target="_blank" rel="noopener">Explorer</a></span>
+                    <span>Factory</span><span class="cf-address"><code>{{ campaign.factory_address }}</code> <button type="button" class="btn btn-sm" data-cf-copy="{{ campaign.factory_address }}">Copy</button> <a href="https://stellar.expert/explorer/{{ explorer }}/contract/{{ campaign.factory_address }}" target="_blank" rel="noopener">Explorer</a></span>
+                    <span>Token</span><span>EURMTL</span>
+                </div>
+            </details>
+        </div>
+    </div>
+</section>
+{% elif error %}
+<div class="alert alert-danger mt-3">{{ error }}</div>
+{% endif %}
+{% endblock %}
+
+{% block bottom_scripts %}
+{{ super() }}
+<script src="/static/js/crowdfunding.js?20261223"></script>
+{% endblock %}

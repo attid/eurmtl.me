@@ -1,0 +1,72 @@
+{% if not_configured %}
+<div class="alert alert-warning">{{ not_configured }}. Campaigns cannot be created from the site until it is deployed.</div>
+{% else %}
+<div id="cf-create-box" class="card cf-card">
+    <div class="card-body">
+        <div class="cf-line mb-3">
+            <h3 class="card-title m-0">New campaign</h3>
+            {% if embedded %}
+            <button type="button" class="btn cf-link" data-cf-toggle="cf-create" data-label-show="＋ Create campaign" data-label-hide="Cancel">✕ Close</button>
+            {% endif %}
+        </div>
+        {% if terms_error %}<div class="alert alert-warning py-2">{{ terms_error }}</div>{% endif %}
+        <form data-cf-prepare="/contracts/crowdfunding/create/prepare" data-cf-panel="cf-sign-create" data-cf-error="cf-error-create" data-cf-submitted="/contracts/crowdfunding/__id__">
+            <div class="row g-3">
+                <div class="col-12">
+                    <label class="form-label" for="cf-creator">Creator · signs the transaction and pays the fee</label>
+                    <div class="cf-field">
+                        <input class="form-control" id="cf-creator" name="creator" value="{{ prefill_user }}" required>
+                        <button type="button" class="btn" data-cf-fill="cf-creator">My address</button>
+                    </div>
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label" for="cf-name">Name</label>
+                    <input class="form-control" id="cf-name" name="name" placeholder="What are you raising funds for?" {% if terms %}maxlength="{{ terms.limits.max_name_len }}"{% endif %} data-cf-count="cf-name-counter" required>
+                    <small class="cf-muted" id="cf-name-counter" data-cf-max="{{ terms.limits.max_name_len if terms else 128 }}"></small>
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label" for="cf-beneficiary">Beneficiary · receives the payout</label>
+                    <div class="cf-field">
+                        <input class="form-control" id="cf-beneficiary" name="beneficiary" required>
+                        <button type="button" class="btn" data-cf-same="cf-creator">Same as creator</button>
+                    </div>
+                </div>
+                <div class="col-12">
+                    <label class="form-label" for="cf-description">Description</label>
+                    <textarea class="form-control" id="cf-description" name="description" rows="3" placeholder="Tell people about your campaign" {% if terms %}maxlength="{{ terms.limits.max_description_len }}"{% endif %} data-cf-count="cf-description-counter"></textarea>
+                    <small class="cf-muted" id="cf-description-counter" data-cf-max="{{ terms.limits.max_description_len if terms else 4096 }}"></small>
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label" for="cf-target">Target · EURMTL</label>
+                    <input class="form-control" id="cf-target" name="target" inputmode="decimal" placeholder="1 000" required>
+                </div>
+                <div class="col-md-6">
+                    <label class="form-label" for="cf-deadline">Deadline · UTC</label>
+                    <input class="form-control" id="cf-deadline" name="deadline" type="datetime-local" required>
+                    <div class="cf-actions mt-1">
+                        {% if terms %}
+                        <span class="cf-muted">From {{ terms.limits.min_duration // 60 }} minutes to {{ terms.limits.max_duration // 86400 }} days ahead:</span>
+                        <button type="button" class="btn btn-sm cf-link" data-cf-days="1">+1 day</button>
+                        <button type="button" class="btn btn-sm cf-link" data-cf-days="7">+7 days</button>
+                        <button type="button" class="btn btn-sm cf-link" data-cf-days="30">+30 days</button>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+            <div class="cf-panel mt-3">
+                <label class="d-block mb-2"><input type="checkbox" id="cf-oversubscription" name="allow_oversubscription"> Allow investments above target</label>
+                <label class="d-block mb-0"><input type="checkbox" id="cf-force-payout" name="force_payout"> Pay out even if target is not reached</label>
+                <p class="cf-muted cf-explanation mb-0" id="cf-explanation">Investments stop at the target. If the target is not reached, investors can claim refunds.</p>
+            </div>
+            <div class="cf-line mt-3">
+                <div>
+                    {% if terms %}Creation fee <b>{{ terms.fee_display }} {{ terms.token_label }}</b><br><small class="cf-muted">Non-refundable</small>{% else %}<span class="cf-muted">Creation fee is charged in the campaign token.</span>{% endif %}
+                </div>
+                <button type="submit" class="btn btn-primary">Create campaign →</button>
+            </div>
+        </form>
+        <div class="alert alert-danger mt-2 mb-0" id="cf-error-create" hidden></div>
+        {% set panel_id = 'cf-sign-create' %}{% include '_crowdfunding_sign_panel.html' %}
+    </div>
+</div>
+{% endif %}

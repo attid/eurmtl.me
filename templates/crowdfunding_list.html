@@ -1,0 +1,97 @@
+{% extends 'tabler_base.html' %}
+
+{% block page_title %}Crowdfunding{% endblock %}
+{% block head_scripts %}{{ super() }}<link rel="stylesheet" href="/static/css/crowdfunding.css?20261223">{% endblock %}
+
+{% block content %}
+<section id="cf" data-context='{{ {"prefillUser": prefill_user, "detectedAddress": detected_user_address, "limits": terms.limits if terms else {}} | tojson }}'>
+    <div class="cf-line mb-3">
+        <h3 class="m-0">Crowdfunding {% if network_label %}<span class="badge bg-green-lt ms-1">{{ network_label }}</span>{% endif %}</h3>
+        {% if factory_address %}
+        <button type="button" class="btn btn-primary" data-cf-toggle="cf-create" data-label-show="＋ Create campaign" data-label-hide="Cancel" aria-controls="cf-create" aria-expanded="false">＋ Create campaign</button>
+        {% endif %}
+    </div>
+
+    <div id="cf-create" hidden>
+        {% with embedded=True %}{% include '_crowdfunding_create_form.html' %}{% endwith %}
+    </div>
+
+    {% if error %}<div class="alert alert-warning">{{ error }}</div>{% endif %}
+
+    <div class="cf-line mt-4 mb-2">
+        <h3 class="m-0">Active campaigns <span class="badge bg-blue-lt">{{ campaigns|length }}</span></h3>
+        {% if campaigns %}
+        <button type="button" class="btn btn-link px-0" data-cf-toggle="cf-campaigns" data-label-show="Expand all" data-label-hide="Collapse all">Collapse all</button>
+        {% endif %}
+    </div>
+
+    <div id="cf-campaigns">
+        {% for campaign in campaigns %}
+        <div class="card cf-card">
+            <div class="card-body">
+                <div class="cf-line">
+                    <div class="cf-actions">
+                        <span class="cf-number">{{ loop.index }}</span>
+                        <a class="btn cf-link cf-name" href="/contracts/crowdfunding/{{ campaign.address }}">{{ campaign.name or 'Unnamed campaign' }}</a>
+                    </div>
+                    <span class="badge {{ 'bg-green-lt' if campaign.is_full else 'bg-blue-lt' }}">{{ 'Target reached' if campaign.is_full else 'Active' }}</span>
+                </div>
+                {% if campaign.description %}<p class="cf-muted my-2">{{ campaign.description }}</p>{% endif %}
+                <div class="cf-line">
+                    <div><span class="cf-amount">{{ campaign.total_display }}</span> <b>EURMTL</b> <span class="cf-muted">of {{ campaign.target_display }}</span></div>
+                    <b class="{{ 'text-success' if campaign.is_full else 'text-primary' }}">{{ campaign.progress_percent }}%</b>
+                </div>
+                <div class="cf-track"><div class="cf-fill {{ 'cf-full' if campaign.is_full }}" style="width: {{ campaign.progress_percent }}%"></div></div>
+                <div class="cf-line">
+                    <span class="cf-muted">{{ campaign.investor_count }} investor(s) · <span data-cf-time="{{ campaign.deadline }}" data-cf-time-exact="{{ campaign.deadline_display }}">{{ campaign.deadline_display }}</span></span>
+                    <span class="cf-actions">
+                        {% if not campaign.is_full %}<button type="button" class="btn" data-cf-toggle="cf-invest-{{ loop.index }}" data-label-show="Invest" data-label-hide="Hide">Invest</button>{% endif %}
+                        <a class="btn btn-primary" href="/contracts/crowdfunding/{{ campaign.address }}">Open campaign →</a>
+                    </span>
+                </div>
+                {% if not campaign.is_full %}
+                <div id="cf-invest-{{ loop.index }}" class="cf-panel mt-3" hidden>
+                    <form data-cf-prepare="/contracts/crowdfunding/{{ campaign.address }}/actions/invest/prepare" data-cf-panel="cf-sign-invest-{{ loop.index }}" data-cf-error="cf-error-invest-{{ loop.index }}">
+                        <label class="form-label" for="cf-user-invest-{{ loop.index }}">Your Stellar address</label>
+                        <div class="cf-field mb-2">
+                            <input class="form-control" id="cf-user-invest-{{ loop.index }}" name="user" value="{{ prefill_user }}" required>
+                            <button type="button" class="btn" data-cf-fill="cf-user-invest-{{ loop.index }}">My address</button>
+                        </div>
+                        <label class="form-label" for="cf-amount-invest-{{ loop.index }}">Amount</label>
+                        <div class="cf-field">
+                            <div class="cf-money"><input class="form-control" id="cf-amount-invest-{{ loop.index }}" name="amount" inputmode="decimal" placeholder="0.00" required><span>EURMTL</span></div>
+                            {% if not campaign.allow_oversubscription %}<button type="button" class="btn" data-cf-max="cf-amount-invest-{{ loop.index }}" data-cf-max-value="{{ campaign.remaining_display }}">Max</button>{% endif %}
+                            <button type="submit" class="btn btn-primary">Invest →</button>
+                        </div>
+                    </form>
+                    <div class="alert alert-danger mt-2 mb-0" id="cf-error-invest-{{ loop.index }}" hidden></div>
+                    {% set panel_id = 'cf-sign-invest-' ~ loop.index %}{% include '_crowdfunding_sign_panel.html' %}
+                </div>
+                {% endif %}
+            </div>
+        </div>
+        {% else %}
+        {% if not error %}<div class="cf-panel cf-empty">No active campaigns yet.{% if factory_address %} Use <b>＋ Create campaign</b> to start the first one.{% endif %}</div>{% endif %}
+        {% endfor %}
+    </div>
+
+    {% if terms %}
+    <details class="cf-panel mt-3">
+        <summary>Factory details</summary>
+        <div class="cf-info">
+            <span>Factory</span>
+            <span class="cf-address"><code>{{ factory_address }}</code> <button type="button" class="btn btn-sm" data-cf-copy="{{ factory_address }}">Copy</button> <a href="https://stellar.expert/explorer/{{ explorer }}/contract/{{ factory_address }}" target="_blank" rel="noopener">Explorer</a></span>
+            <span>Creation fee</span><span><b>{{ terms.fee_display }} {{ terms.token_label }}</b> · non-refundable</span>
+            <span>Token</span><span>{{ terms.token_label }}</span>
+            <span>Deadline</span><span>from {{ terms.limits.min_duration // 60 }} minutes to {{ terms.limits.max_duration // 86400 }} days ahead</span>
+            <span>Refund batch</span><span>up to {{ terms.limits.max_refund_batch }} investors per transaction</span>
+        </div>
+    </details>
+    {% endif %}
+</section>
+{% endblock %}
+
+{% block bottom_scripts %}
+{{ super() }}
+<script src="/static/js/crowdfunding.js?20261223"></script>
+{% endblock %}

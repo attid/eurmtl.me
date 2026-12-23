@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 from uuid import uuid4
 
@@ -11,7 +12,20 @@ from other.grist_tools import load_user_from_grist
 from other.qr_tools import create_beautiful_code
 from other.stellar_soroban import submit_signed_transaction
 from other.web_tools import http_session_manager
-from services.contracts.flow_service import ContractsFlowService
+from services.contracts.flow_service import (
+    PUBLIC_NETWORK_PASSPHRASE,
+    ContractsFlowService,
+)
+from services.contracts.handlers.crowdfunding_contract import (
+    CROWDFUNDING_SECTION_ID,
+    get_crowdfunding_network,
+    load_active_campaigns,
+    load_campaign_detail,
+    load_creation_terms,
+    prepare_campaign_action,
+    prepare_create_campaign,
+    validate_action_form as validate_crowdfunding_action_form,
+)
 from services.contracts.handlers.mountain_contract import (
     choose_candidate_address,
     load_range,
@@ -34,6 +48,7 @@ from services.contracts.registry import get_contract, list_public_contracts
 from services.xdr_parser import is_valid_base64
 
 blueprint = Blueprint("contracts", __name__)
+MAINNET_RPC_URL = "https://soroban-rpc.mainnet.stellar.gateway.fm"
 MOUNTAIN_CONTRACT_ID = "CAFXUALXFPTBTLSRCDSMJXNPSN3AVL2ZPXJUDDHVTUTLRX5SCNP2SISM"
 
 
@@ -153,6 +168,93 @@ async def prepare_swap_flow(action_name: str, form_data: dict) -> dict:
     }
 
 
+def _finish_crowdfunding_flow(
+    flow_service: ContractsFlowService,
+    flow: dict,
+    prepared: dict,
+    qr_title: str,
+) -> dict:
+    qr_url = f"/static/qr/contracts-{flow['request_id']}.png"
+    os.makedirs(os.path.join(start_path, "static", "qr"), exist_ok=True)
+    qr_error = ""
+    try:
+        create_beautiful_code(qr_url, qr_title, prepared["uri"])
+    except ValueError:
+        qr_url = ""
+        qr_error = "URI too long for QR generation"
+    flow_service.update_flow_prepare_data(
+        flow["request_id"],
+        unsigned_xdr=prepared["xdr"],
+        uri=prepared["uri"],
+        qr_url=qr_url,
+    )
+    return {
+        "request_id": flow["request_id"],
+        "uri": prepared["uri"],
+        "qr_url": qr_url,
+        "qr_error": qr_error,
+    }
+
+
+async def _prepare_crowdfunding_create_flow(form_data: dict) -> dict:
+    marker = _get_contracts_session_marker()
+    network = get_crowdfunding_network()
+    flow_service = ContractsFlowService()
+    flow = flow_service.create_flow(
+        session_marker=marker,
+        contract_id=CROWDFUNDING_SECTION_ID,
+        action_name="create_campaign",
+        form_data=form_data,
+        rpc_url=network["rpc_url"],
+        network_passphrase=network["network_passphrase"],
+    )
+    callback_url = f"https://{config.domain}/contracts/callback/{flow['request_id']}"
+    prepared = await prepare_create_campaign(
+        form_data=form_data,
+        callback_url=callback_url,
+        origin_domain=config.domain,
+        signer_secret=config.domain_key.get_secret_value(),
+    )
+    flow["contract_id"] = prepared["campaign_address"]
+    result = _finish_crowdfunding_flow(flow_service, flow, prepared, "Create campaign")
+    return {**result, "campaign_address": prepared["campaign_address"]}
+
+
+async def _prepare_crowdfunding_action_flow(
+    campaign_address: str,
+    action_name: str,
+    form_data: dict,
+) -> dict:
+    marker = _get_contracts_session_marker()
+    network = get_crowdfunding_network()
+    flow_service = ContractsFlowService()
+    flow = flow_service.create_flow(
+        session_marker=marker,
+        contract_id=campaign_address,
+        action_name=action_name,
+        form_data=form_data,
+        rpc_url=network["rpc_url"],
+        network_passphrase=network["network_passphrase"],
+    )
+    callback_url = f"https://{config.domain}/contracts/callback/{flow['request_id']}"
+    prepared = await prepare_campaign_action(
+        campaign_address=campaign_address,
+        action=action_name,
+        form_data=form_data,
+        callback_url=callback_url,
+        origin_domain=config.domain,
+        signer_secret=config.domain_key.get_secret_value(),
+    )
+    result = _finish_crowdfunding_flow(
+        flow_service, flow, prepared, f"Campaign {action_name.replace('_', ' ')}"
+    )
+    # Для refund_chunk — адреса куска, чтобы страница показала их до подписи.
+    for key in ("chunk", "investors"):
+        if key in prepared:
+            result[key] = prepared[key]
+    return result
+
+
 def _get_contracts_session_marker() -> str:
     marker = session.get("contracts_session_marker")
     if marker:
@@ -200,6 +302,192 @@ async def contracts_index():
         "contracts_list.html",
         contracts=list_public_contracts(),
     )
+
+
+@blueprint.route("/contracts/crowdfunding")
+async def crowdfunding_index():
+    network = {}
+    error = ""
+    campaigns = []
+    terms = None
+    try:
+        network = get_crowdfunding_network()
+    except ValueError as exc:
+        error = str(exc)
+    if network:
+        try:
+            campaigns, terms = await asyncio.gather(
+                load_active_campaigns(), load_creation_terms()
+            )
+        except ValueError as exc:
+            error = str(exc)
+        except Exception as exc:
+            logger.exception("Could not load crowdfunding campaigns: {}", str(exc))
+            error = "Could not load active campaigns. Please try again."
+    detected_user_address = await _get_detected_user_address()
+    prefill_user = ContractsFlowService.pick_prefill_address(
+        detected_address=detected_user_address,
+        last_used_address=session.get("contracts_last_used_address", ""),
+    )
+    return await render_template(
+        "crowdfunding_list.html",
+        campaigns=campaigns,
+        error=error,
+        terms=terms,
+        factory_address=network.get("factory_id", ""),
+        network_label=network.get("label", ""),
+        explorer=network.get("explorer", "public"),
+        prefill_user=prefill_user,
+        detected_user_address=detected_user_address,
+    )
+
+
+@blueprint.route("/contracts/crowdfunding/create")
+async def crowdfunding_create():
+    network = {}
+    factory_address = ""
+    not_configured = ""
+    terms = None
+    terms_error = ""
+    try:
+        network = get_crowdfunding_network()
+        factory_address = network["factory_id"]
+    except ValueError as exc:
+        not_configured = str(exc)
+    if factory_address:
+        try:
+            terms = await load_creation_terms()
+        except Exception as exc:
+            logger.exception("Could not load crowdfunding creation terms: {}", str(exc))
+            terms_error = (
+                "Could not load the creation fee and limits. Please try again."
+            )
+    detected_user_address = await _get_detected_user_address()
+    prefill_user = ContractsFlowService.pick_prefill_address(
+        detected_address=detected_user_address,
+        last_used_address=session.get("contracts_last_used_address", ""),
+    )
+    return await render_template(
+        "crowdfunding_create.html",
+        prefill_user=prefill_user,
+        detected_user_address=detected_user_address,
+        factory_address=factory_address,
+        not_configured=not_configured,
+        terms=terms,
+        terms_error=terms_error,
+        network_label=network.get("label", ""),
+    )
+
+
+def _crowdfunding_create_form_data(form) -> dict:
+    return {
+        "creator": (form.get("creator") or "").strip(),
+        "name": (form.get("name") or "").strip(),
+        "description": (form.get("description") or "").strip(),
+        "beneficiary": (form.get("beneficiary") or "").strip(),
+        "target": (form.get("target") or "").strip(),
+        "deadline": (form.get("deadline") or "").strip(),
+        "allow_oversubscription": (form.get("allow_oversubscription") or "").strip(),
+        "force_payout": (form.get("force_payout") or "").strip(),
+    }
+
+
+@blueprint.route("/contracts/crowdfunding/create/prepare", methods=["POST"])
+async def crowdfunding_create_prepare():
+    form_data = _crowdfunding_create_form_data(await request.form)
+    try:
+        result = await _prepare_crowdfunding_create_flow(form_data)
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        logger.exception(
+            "Crowdfunding campaign creation preparation failed: {}", str(exc)
+        )
+        return jsonify({"ok": False, "error": str(exc)}), 500
+    session["contracts_last_used_address"] = form_data["creator"]
+    return jsonify({"ok": True, **result})
+
+
+@blueprint.route("/contracts/crowdfunding/<campaign_address>")
+async def crowdfunding_detail(campaign_address: str):
+    investor_address = request.args.get("investor", "").strip()
+    try:
+        campaign = await load_campaign_detail(campaign_address, investor_address)
+    except LookupError:
+        abort(404)
+    except ValueError as exc:
+        return (
+            await render_template(
+                "crowdfunding_detail.html",
+                campaign=None,
+                error=str(exc),
+                prefill_user="",
+                detected_user_address="",
+            ),
+            400,
+        )
+    except Exception as exc:
+        logger.exception(
+            "Could not load crowdfunding campaign {}: {}",
+            campaign_address,
+            str(exc),
+        )
+        return (
+            await render_template(
+                "crowdfunding_detail.html",
+                campaign=None,
+                error="Could not load this campaign. Please try again.",
+                prefill_user="",
+                detected_user_address="",
+            ),
+            502,
+        )
+    detected_user_address = await _get_detected_user_address()
+    prefill_user = ContractsFlowService.pick_prefill_address(
+        detected_address=detected_user_address,
+        last_used_address=session.get("contracts_last_used_address", ""),
+    )
+    return await render_template(
+        "crowdfunding_detail.html",
+        campaign=campaign,
+        error="",
+        prefill_user=prefill_user,
+        detected_user_address=detected_user_address,
+        investor_address=investor_address,
+        network_label=get_crowdfunding_network()["label"],
+        explorer=get_crowdfunding_network()["explorer"],
+    )
+
+
+@blueprint.route(
+    "/contracts/crowdfunding/<campaign_address>/actions/<action>/prepare",
+    methods=["POST"],
+)
+async def crowdfunding_action_prepare(campaign_address: str, action: str):
+    form = await request.form
+    form_data = {
+        "user": (form.get("user") or "").strip(),
+        "amount": (form.get("amount") or "").strip(),
+        "chunk": (form.get("chunk") or "").strip(),
+    }
+    try:
+        await load_campaign_detail(campaign_address)
+        normalized = validate_crowdfunding_action_form(action, form_data)
+        session["contracts_last_used_address"] = normalized["user"]
+        result = await _prepare_crowdfunding_action_flow(
+            campaign_address, action, form_data
+        )
+    except (LookupError, ValueError) as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except Exception as exc:
+        logger.exception(
+            "Crowdfunding prepare failed: campaign={} action={} error={}",
+            campaign_address,
+            action,
+            str(exc),
+        )
+        return jsonify({"ok": False, "error": str(exc)}), 500
+    return jsonify({"ok": True, **result})
 
 
 @blueprint.route("/contracts/<contract_id>")
@@ -519,8 +807,9 @@ async def contracts_callback(request_id: str):
         return jsonify({"ok": False, "error": "Flow not found"}), 404
 
     submit_result = await submit_signed_transaction(
-        rpc_url="https://soroban-rpc.mainnet.stellar.gateway.fm",
+        rpc_url=flow.get("rpc_url") or MAINNET_RPC_URL,
         signed_xdr=signed_xdr,
+        network_passphrase=flow.get("network_passphrase") or PUBLIC_NETWORK_PASSPHRASE,
     )
     if submit_result["ok"]:
         flow_service.update_flow_result(

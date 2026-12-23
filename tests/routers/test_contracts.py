@@ -907,3 +907,501 @@ async def test_contracts_callback_rejects_unknown_or_foreign_flow(client):
 
     assert response.status_code == 404
     assert await response.get_json() == {"ok": False, "error": "Flow not found"}
+
+
+CROWDFUNDING_FACTORY_ID = "CBFDMVVYQRLZJ6OG2JMV5LX6WUURW7DXRW6DRF2M6XOSZPIQOTNQT7RJ"
+CAMPAIGN_ID = "CAWJLCMR46RJI2TO3BJOY4NRUP3JDNQ3AI6AD2OESZ2GOPCSPJX32BNG"
+CROWDFUNDING_NETWORK = {
+    "factory_id": CROWDFUNDING_FACTORY_ID,
+    "rpc_url": "https://soroban-testnet.stellar.org",
+    "network_passphrase": "Test SDF Network ; September 2015",
+    "label": "Test network",
+    "explorer": "testnet",
+}
+VALID_BENEFICIARY = "GBL5IU5BSAEJAZYMGBYNCDL3T4QC3FNGIMCK3AU7JVLELM3CFVYW7RVC"
+CREATE_FORM = {
+    "creator": str(VALID_USER),
+    "name": "New playground",
+    "description": "Equipment for the yard",
+    "beneficiary": VALID_BENEFICIARY,
+    "target": "300",
+    "deadline": "2030-01-01T12:00",
+}
+
+
+def _crowdfunding_network():
+    return patch(
+        "routers.contracts.get_crowdfunding_network", return_value=CROWDFUNDING_NETWORK
+    )
+
+
+def _campaign_detail() -> dict:
+    return {
+        "address": CAMPAIGN_ID,
+        "factory_address": CROWDFUNDING_FACTORY_ID,
+        "index": 6,
+        "deposit": 0,
+        "deposit_display": "0",
+        "max_refund_batch": 32,
+        "refund_chunk_count": 1,
+        "can_invest": True,
+        "can_finalize": False,
+        "can_refund": False,
+        "summary": {
+            "name": "New playground",
+            "description": "Equipment for the yard",
+            "status": "active",
+            "status_label": "Active",
+            "beneficiary": VALID_BENEFICIARY,
+            "creator": str(VALID_USER),
+            "target": 3000000000,
+            "total": 1050000000,
+            "target_display": "300",
+            "total_display": "105",
+            "remaining": 1950000000,
+            "remaining_display": "195",
+            "is_full": False,
+            "deadline": 1893499200,
+            "deadline_display": "2030-01-01 12:00 UTC",
+            "created_at_display": "2026-12-22 14:00 UTC",
+            "investor_count": 3,
+            "allow_oversubscription": False,
+            "force_payout": False,
+            "progress_percent": 35.0,
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_contracts_index_lists_crowdfunding_section(client):
+    response = await client.get("/contracts")
+
+    body = await response.get_data(as_text=True)
+    assert "Crowdfunding" in body
+    assert 'href="/contracts/crowdfunding"' in body
+
+
+@pytest.mark.asyncio
+async def test_crowdfunding_index_lists_active_campaigns_with_inline_create(client):
+    campaigns = [{**_campaign_detail()["summary"], "address": CAMPAIGN_ID}]
+    with _crowdfunding_network():
+        with patch(
+            "routers.contracts.load_active_campaigns",
+            new=AsyncMock(return_value=campaigns),
+        ):
+            with patch(
+                "routers.contracts.load_creation_terms",
+                new=AsyncMock(return_value=_terms()),
+            ):
+                response = await client.get("/contracts/crowdfunding")
+
+    assert response.status_code == 200
+    body = await response.get_data(as_text=True)
+    assert "Test network" in body
+    assert 'data-cf-toggle="cf-create"' in body
+    assert "New playground" in body
+    assert '<span class="cf-amount">105</span>' in body
+    assert "of 300" in body
+    assert "35.0%" in body
+    assert f'href="/contracts/crowdfunding/{CAMPAIGN_ID}"' in body
+    assert "Invest →" in body
+    assert "Factory details" in body
+    assert CROWDFUNDING_FACTORY_ID in body
+    assert "Could not load" not in body
+
+
+def _terms() -> dict:
+    return {
+        "fee_raw": 10000000,
+        "fee_display": "1",
+        "token_label": "EURMTL",
+        "limits": {
+            "creation_fee_tokens": 1,
+            "max_name_len": 128,
+            "max_description_len": 4096,
+            "min_duration": 600,
+            "max_duration": 7776000,
+            "max_refund_batch": 32,
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_crowdfunding_index_explains_when_factory_is_not_configured(client):
+    with patch(
+        "routers.contracts.load_active_campaigns",
+        new=AsyncMock(side_effect=ValueError("Crowdfunding factory is not configured")),
+    ):
+        response = await client.get("/contracts/crowdfunding")
+
+    assert response.status_code == 200
+    assert "Crowdfunding factory is not configured" in await response.get_data(
+        as_text=True
+    )
+
+
+@pytest.mark.asyncio
+async def test_crowdfunding_create_page_renders_form_fee_and_limits(client):
+    with _crowdfunding_network():
+        with patch(
+            "routers.contracts.load_creation_terms",
+            new=AsyncMock(return_value=_terms()),
+        ):
+            response = await client.get("/contracts/crowdfunding/create")
+
+    assert response.status_code == 200
+    body = await response.get_data(as_text=True)
+    assert "Test network" in body
+    assert "Creation fee <b>1 EURMTL</b>" in body
+    assert "Non-refundable" in body
+    assert "Create campaign →" in body
+    assert "From 10 minutes to 90 days ahead" in body
+    assert 'data-cf-days="7"' in body
+    assert 'maxlength="128"' in body
+    assert 'maxlength="4096"' in body
+    assert "Investments stop at the target." in body
+    assert 'data-cf-same="cf-creator"' in body
+    for field in (
+        "creator",
+        "name",
+        "description",
+        "beneficiary",
+        "target",
+        "deadline",
+        "allow_oversubscription",
+        "force_payout",
+    ):
+        assert f'name="{field}"' in body
+    assert CROWDFUNDING_FACTORY_ID not in body
+    assert "not configured" not in body
+
+
+@pytest.mark.asyncio
+async def test_crowdfunding_create_page_warns_when_terms_are_unavailable(client):
+    with _crowdfunding_network():
+        with patch(
+            "routers.contracts.load_creation_terms",
+            new=AsyncMock(side_effect=ValueError("rpc is down")),
+        ):
+            response = await client.get("/contracts/crowdfunding/create")
+
+    assert response.status_code == 200
+    body = await response.get_data(as_text=True)
+    assert "Could not load the creation fee and limits" in body
+    assert "Create campaign →" in body
+
+
+@pytest.mark.asyncio
+async def test_crowdfunding_create_page_warns_when_factory_is_not_configured(client):
+    with patch(
+        "routers.contracts.get_crowdfunding_network",
+        side_effect=ValueError("Crowdfunding factory is not configured"),
+    ):
+        response = await client.get("/contracts/crowdfunding/create")
+
+    assert response.status_code == 200
+    body = await response.get_data(as_text=True)
+    assert "Crowdfunding factory is not configured" in body
+    assert 'name="beneficiary"' not in body
+
+
+@pytest.mark.asyncio
+async def test_crowdfunding_create_prepare_stores_flow_with_campaign_and_network(
+    client,
+):
+    prepared_uri = {
+        "uri": "web+stellar:tx?xdr=abc",
+        "xdr": "abc",
+        "campaign_address": CAMPAIGN_ID,
+        "salt": "00",
+        "form_data": {},
+    }
+    with _crowdfunding_network():
+        with patch(
+            "routers.contracts.prepare_create_campaign",
+            new=AsyncMock(return_value=prepared_uri),
+        ) as prepare_mock:
+            response = await client.post(
+                "/contracts/crowdfunding/create/prepare", form=CREATE_FORM
+            )
+        data = await response.get_json()
+        status_response = await client.get(
+            f"/contracts/flow/{data['request_id']}/status"
+        )
+
+    assert response.status_code == 200
+    assert data["ok"] is True
+    assert data["campaign_address"] == CAMPAIGN_ID
+    assert data["uri"] == "web+stellar:tx?xdr=abc"
+    kwargs = prepare_mock.await_args.kwargs
+    assert kwargs["form_data"]["name"] == "New playground"
+    assert kwargs["form_data"]["target"] == "300"
+    assert kwargs["callback_url"].endswith(f"/contracts/callback/{data['request_id']}")
+    assert kwargs["origin_domain"]
+    flow = (await status_response.get_json())["flow"]
+    assert flow["contract_id"] == CAMPAIGN_ID
+    assert flow["action_name"] == "create_campaign"
+    assert flow["rpc_url"] == CROWDFUNDING_NETWORK["rpc_url"]
+    assert flow["network_passphrase"] == CROWDFUNDING_NETWORK["network_passphrase"]
+
+
+@pytest.mark.asyncio
+async def test_crowdfunding_create_prepare_rejects_invalid_form_before_network(client):
+    with _crowdfunding_network():
+        with patch(
+            "services.contracts.handlers.crowdfunding_contract.get_crowdfunding_network",
+            return_value=CROWDFUNDING_NETWORK,
+        ):
+            with patch(
+                "services.contracts.handlers.crowdfunding_contract.read_contract_value",
+                new=AsyncMock(
+                    return_value={
+                        "map": [
+                            {
+                                "key": {"symbol": "max_name_len"},
+                                "val": {"u32": 128},
+                            },
+                            {
+                                "key": {"symbol": "max_description_len"},
+                                "val": {"u32": 4096},
+                            },
+                            {
+                                "key": {"symbol": "min_duration"},
+                                "val": {"u64": "600"},
+                            },
+                            {
+                                "key": {"symbol": "max_duration"},
+                                "val": {"u64": "7776000"},
+                            },
+                        ]
+                    }
+                ),
+            ):
+                response = await client.post(
+                    "/contracts/crowdfunding/create/prepare",
+                    form={**CREATE_FORM, "name": "   "},
+                )
+
+    assert response.status_code == 400
+    assert (await response.get_json())["error"] == "Campaign name is required"
+
+
+@pytest.mark.asyncio
+async def test_crowdfunding_callback_submits_to_the_flow_network(client):
+    prepared_uri = {
+        "uri": "web+stellar:tx?xdr=abc",
+        "xdr": "abc",
+        "campaign_address": CAMPAIGN_ID,
+        "salt": "00",
+        "form_data": {},
+    }
+    with _crowdfunding_network():
+        with patch(
+            "routers.contracts.prepare_create_campaign",
+            new=AsyncMock(return_value=prepared_uri),
+        ):
+            create_response = await client.post(
+                "/contracts/crowdfunding/create/prepare", form=CREATE_FORM
+            )
+        prepared = await create_response.get_json()
+        with patch(
+            "routers.contracts.submit_signed_transaction",
+            new=AsyncMock(return_value={"ok": True, "tx_hash": "abc123", "error": ""}),
+        ) as submit_mock:
+            response = await client.post(
+                f"/contracts/callback/{prepared['request_id']}",
+                form={"xdr": "AAAAAA=="},
+            )
+
+    assert response.status_code == 200
+    kwargs = submit_mock.await_args.kwargs
+    assert kwargs["rpc_url"] == CROWDFUNDING_NETWORK["rpc_url"]
+    assert kwargs["network_passphrase"] == CROWDFUNDING_NETWORK["network_passphrase"]
+
+
+@pytest.mark.asyncio
+async def test_crowdfunding_detail_renders_verified_campaign_with_invest_action(client):
+    with patch(
+        "routers.contracts.load_campaign_detail",
+        new=AsyncMock(return_value=_campaign_detail()),
+    ) as load_mock:
+        with _crowdfunding_network():
+            response = await client.get(
+                f"/contracts/crowdfunding/{CAMPAIGN_ID}?investor={VALID_USER}"
+            )
+
+    assert response.status_code == 200
+    body = await response.get_data(as_text=True)
+    assert "New playground" in body
+    assert "Equipment for the yard" in body
+    assert '<span class="cf-amount">105</span>' in body
+    assert "of 300" in body
+    assert "Your contribution" in body
+    assert 'data-cf-state="invest"' in body
+    assert 'data-cf-state="finalize"' not in body
+    assert "195 EURMTL available" in body
+    assert "Investments capped at 300 EURMTL" in body
+    assert "Campaign details" in body
+    assert "Contract details" in body
+    assert f"https://stellar.expert/explorer/testnet/contract/{CAMPAIGN_ID}" in body
+    load_mock.assert_awaited_once_with(CAMPAIGN_ID, str(VALID_USER))
+
+
+@pytest.mark.asyncio
+async def test_crowdfunding_detail_offers_finalize_by_state(client):
+    overdue = _campaign_detail()
+    overdue.update(can_invest=False, can_finalize=True)
+    full = _campaign_detail()
+    full.update(can_invest=False, can_finalize=True)
+    full["summary"].update(is_full=True, total=3000000000, total_display="300")
+    with patch(
+        "routers.contracts.load_campaign_detail",
+        new=AsyncMock(return_value=overdue),
+    ):
+        overdue_body = await (
+            await client.get(f"/contracts/crowdfunding/{CAMPAIGN_ID}")
+        ).get_data(as_text=True)
+    with patch(
+        "routers.contracts.load_campaign_detail",
+        new=AsyncMock(return_value=full),
+    ):
+        full_body = await (
+            await client.get(f"/contracts/crowdfunding/{CAMPAIGN_ID}")
+        ).get_data(as_text=True)
+
+    assert 'data-cf-state="finalize"' in overdue_body
+    assert "Finalize campaign →" in overdue_body
+    assert "will enable refunds" in overdue_body
+    assert 'data-cf-state="invest"' not in overdue_body
+    assert "✓ Target reached" in full_body
+    assert "Finalize campaign →" in full_body
+
+
+@pytest.mark.asyncio
+async def test_crowdfunding_detail_offers_refund_and_batch_in_refunding(client):
+    campaign = _campaign_detail()
+    campaign.update(can_invest=False, can_finalize=False, can_refund=True)
+    campaign["summary"].update(status="refunding", status_label="Refunding")
+    with patch(
+        "routers.contracts.load_campaign_detail",
+        new=AsyncMock(return_value=campaign),
+    ):
+        response = await client.get(
+            f"/contracts/crowdfunding/{CAMPAIGN_ID}?investor={VALID_USER}"
+        )
+
+    body = await response.get_data(as_text=True)
+    assert 'data-cf-state="refund"' in body
+    assert "Claim refund →" in body
+    assert "Batch refunds" in body
+    assert "Refund chunk →" in body
+    assert '<option value="0">' in body
+
+
+@pytest.mark.asyncio
+async def test_crowdfunding_detail_shows_finished_states(client):
+    paid = _campaign_detail()
+    paid.update(can_invest=False, can_finalize=False, can_refund=False)
+    paid["summary"].update(status="paid", status_label="Paid")
+    with patch(
+        "routers.contracts.load_campaign_detail",
+        new=AsyncMock(return_value=paid),
+    ):
+        body = await (
+            await client.get(f"/contracts/crowdfunding/{CAMPAIGN_ID}")
+        ).get_data(as_text=True)
+    assert 'data-cf-state="paid"' in body
+    assert "105 EURMTL paid to the beneficiary" in body
+    assert "data-cf-prepare" not in body
+
+
+@pytest.mark.asyncio
+async def test_crowdfunding_detail_returns_404_for_foreign_campaign(client):
+    with patch(
+        "routers.contracts.load_campaign_detail",
+        new=AsyncMock(side_effect=LookupError("Campaign is not registered")),
+    ):
+        response = await client.get(f"/contracts/crowdfunding/{CAMPAIGN_ID}")
+
+    assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_crowdfunding_action_prepare_returns_flow_for_campaign(client):
+    with _crowdfunding_network():
+        with patch(
+            "routers.contracts.load_campaign_detail",
+            new=AsyncMock(return_value=_campaign_detail()),
+        ):
+            with patch(
+                "routers.contracts.prepare_campaign_action",
+                new=AsyncMock(
+                    return_value={"uri": "web+stellar:tx?xdr=abc", "xdr": "abc"}
+                ),
+            ) as prepare_mock:
+                response = await client.post(
+                    f"/contracts/crowdfunding/{CAMPAIGN_ID}/actions/invest/prepare",
+                    form={"user": str(VALID_USER), "amount": "2.5"},
+                )
+
+    assert response.status_code == 200
+    data = await response.get_json()
+    assert data["ok"] is True
+    assert data["uri"] == "web+stellar:tx?xdr=abc"
+    kwargs = prepare_mock.await_args.kwargs
+    assert kwargs["campaign_address"] == CAMPAIGN_ID
+    assert kwargs["action"] == "invest"
+    assert kwargs["form_data"] == {
+        "user": str(VALID_USER),
+        "amount": "2.5",
+        "chunk": "",
+    }
+
+
+@pytest.mark.asyncio
+async def test_crowdfunding_refund_chunk_prepare_returns_chunk_investors(client):
+    campaign = _campaign_detail()
+    campaign.update(can_invest=False, can_finalize=False, can_refund=True)
+    with _crowdfunding_network():
+        with patch(
+            "routers.contracts.load_campaign_detail",
+            new=AsyncMock(return_value=campaign),
+        ):
+            with patch(
+                "routers.contracts.prepare_campaign_action",
+                new=AsyncMock(
+                    return_value={
+                        "uri": "web+stellar:tx?xdr=abc",
+                        "xdr": "abc",
+                        "chunk": 0,
+                        "investors": [str(VALID_USER)],
+                    }
+                ),
+            ) as prepare_mock:
+                response = await client.post(
+                    f"/contracts/crowdfunding/{CAMPAIGN_ID}/actions/refund_chunk/prepare",
+                    form={"user": str(VALID_USER), "amount": "", "chunk": "0"},
+                )
+
+    assert response.status_code == 200
+    data = await response.get_json()
+    assert data["ok"] is True
+    assert data["chunk"] == 0
+    assert data["investors"] == [str(VALID_USER)]
+    assert prepare_mock.await_args.kwargs["action"] == "refund_chunk"
+    assert prepare_mock.await_args.kwargs["form_data"]["chunk"] == "0"
+
+
+@pytest.mark.asyncio
+async def test_crowdfunding_action_prepare_rejects_unsupported_action(client):
+    with patch(
+        "routers.contracts.load_campaign_detail",
+        new=AsyncMock(return_value=_campaign_detail()),
+    ):
+        response = await client.post(
+            f"/contracts/crowdfunding/{CAMPAIGN_ID}/actions/rescue/prepare",
+            form={"user": str(VALID_USER)},
+        )
+
+    assert response.status_code == 400
+    assert (await response.get_json())["error"] == "Unsupported campaign action"
