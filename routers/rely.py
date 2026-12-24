@@ -498,7 +498,7 @@ class Deal:
             A base64-encoded XDR string.
         """
         async with ServerAsync(
-            horizon_url="https://horizon.stellar.org", client=AiohttpClient()
+            horizon_url=config.horizon_url, client=AiohttpClient()
         ) as server:
             source_account = await server.load_account(DEAL_ACCOUNT)
 

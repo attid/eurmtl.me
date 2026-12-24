@@ -3,6 +3,7 @@
 """
 
 from unittest.mock import AsyncMock, patch
+from time import time
 
 import pytest
 from pydantic import SecretStr
@@ -31,6 +32,7 @@ from services.stellar_client import (
     create_sep7_auth_transaction,
     decode_asset,
     decode_flags,
+    ExpiredBuildXdrError,
     float2str,
     get_pool_data,
     pool_data_usable,
@@ -354,7 +356,9 @@ class TestSep7Helpers:
 
 class TestBuildXdr:
     @pytest.mark.asyncio
-    async def test_stellar_build_xdr_builds_common_operations(self):
+    async def test_stellar_build_xdr_builds_common_operations(
+        self, horizon_test_server
+    ):
         root_key = Keypair.random().public_key
         destination = Keypair.random().public_key
         asset_issuer = Keypair.random().public_key
@@ -394,10 +398,9 @@ class TestBuildXdr:
             ],
         }
 
-        with patch(
-            "stellar_sdk.Server.load_account", return_value=Account(root_key, 1)
-        ):
-            xdr = await stellar_build_xdr(data)
+        # Реальный запрос аккаунта уходит на локальный эмулятор Horizon.
+        xdr = await stellar_build_xdr(data)
+        assert horizon_test_server.requests[-1]["account_id"] == root_key
 
         transaction = TransactionEnvelope.from_xdr(
             xdr, Network.PUBLIC_NETWORK_PASSPHRASE
@@ -419,7 +422,9 @@ class TestBuildXdr:
         assert transaction.operations[2].high_threshold == 3
 
     @pytest.mark.asyncio
-    async def test_stellar_build_xdr_accepts_missing_memo_type(self):
+    async def test_stellar_build_xdr_accepts_missing_memo_type(
+        self, horizon_test_server
+    ):
         root_key = Keypair.random().public_key
         destination = Keypair.random().public_key
 
@@ -436,10 +441,9 @@ class TestBuildXdr:
             ],
         }
 
-        with patch(
-            "stellar_sdk.Server.load_account", return_value=Account(root_key, 1)
-        ):
-            xdr = await stellar_build_xdr(data)
+        # Реальный запрос аккаунта уходит на локальный эмулятор Horizon.
+        xdr = await stellar_build_xdr(data)
+        assert horizon_test_server.requests[-1]["account_id"] == root_key
 
         transaction = TransactionEnvelope.from_xdr(
             xdr, Network.PUBLIC_NETWORK_PASSPHRASE
@@ -450,7 +454,7 @@ class TestBuildXdr:
 
     @pytest.mark.asyncio
     async def test_stellar_build_xdr_handles_claimable_balance_revoke_and_pool_ops(
-        self,
+        self, horizon_test_server
     ):
         root_key = Keypair.random().public_key
         claimant = Keypair.random().public_key
@@ -517,12 +521,10 @@ class TestBuildXdr:
             ],
         }
 
-        with (
-            patch("stellar_sdk.Server.load_account", return_value=Account(root_key, 1)),
-            patch(
-                "services.stellar_client.get_pool_data",
-                AsyncMock(return_value=pool_data),
-            ),
+        # Аккаунт грузится с локального эмулятора Horizon; данные пула — заглушка.
+        with patch(
+            "services.stellar_client.get_pool_data",
+            AsyncMock(return_value=pool_data),
         ):
             xdr = await stellar_build_xdr(data)
 
@@ -543,7 +545,9 @@ class TestBuildXdr:
         assert transaction.operations[4].min_amount_b == "19"
 
     @pytest.mark.asyncio
-    async def test_stellar_build_xdr_handles_pay_divs_and_copy_multi_sign(self):
+    async def test_stellar_build_xdr_handles_pay_divs_and_copy_multi_sign(
+        self, horizon_test_server
+    ):
         root_key = Keypair.random().public_key
         source_override = Keypair.random().public_key
         signer_key = Keypair.random().public_key
@@ -573,8 +577,9 @@ class TestBuildXdr:
             ],
         }
 
+        # Аккаунт грузится с локального эмулятора Horizon; подписанты и
+        # дивиденды — заглушки.
         with (
-            patch("stellar_sdk.Server.load_account", return_value=Account(root_key, 1)),
             patch(
                 "services.stellar_client.stellar_copy_multi_sign",
                 AsyncMock(
@@ -612,3 +617,101 @@ class TestBuildXdr:
         assert isinstance(transaction.operations[4], ClaimClaimableBalance)
         assert transaction.operations[0].med_threshold == 2
         assert transaction.operations[3].amount == "12.5"
+
+    @pytest.mark.asyncio
+    async def test_stellar_build_xdr_applies_fee_stroops_and_valid_until(
+        self, horizon_test_server
+    ):
+        """fee_stroops и valid_until доходят до XDR для любых операций; реальный
+        клиент ходит на локальный Horizon (адрес из config.horizon_url)."""
+        root_key = Keypair.random().public_key
+        destination = Keypair.random().public_key
+        horizon_test_server.set_account(root_key, sequence="100")
+        valid_until = int(time()) + 3600
+
+        data = {
+            "publicKey": root_key,
+            "operations": [
+                {
+                    "type": "payment",
+                    "destination": destination,
+                    "asset": "XLM",
+                    "amount": "1.5",
+                },
+                {"type": "manage_data", "data_name": "hello", "data_value": "world"},
+            ],
+        }
+
+        xdr = await stellar_build_xdr(data, fee_stroops=300, valid_until=valid_until)
+
+        transaction = TransactionEnvelope.from_xdr(
+            xdr, Network.PUBLIC_NETWORK_PASSPHRASE
+        ).transaction
+
+        # stellar_sdk: fee = base_fee × число операций; sequence — из ответа
+        # эмулятора (100 → следующая 101).
+        assert transaction.fee == 600
+        assert transaction.sequence == 101
+        assert transaction.preconditions.time_bounds.min_time == 0
+        assert transaction.preconditions.time_bounds.max_time == valid_until
+        assert [type(op) for op in transaction.operations] == [Payment, ManageData]
+        assert horizon_test_server.requests[-1]["account_id"] == root_key
+
+    @pytest.mark.asyncio
+    async def test_stellar_build_xdr_defaults_keep_form_behaviour(
+        self, horizon_test_server
+    ):
+        """Без опций — как раньше для формы: комиссия 10101 за операцию и подпись
+        в течение 7 дней."""
+        root_key = Keypair.random().public_key
+        horizon_test_server.set_account(root_key, sequence="100")
+        week = 60 * 60 * 24 * 7
+        before = int(time())
+
+        data = {
+            "publicKey": root_key,
+            "operations": [
+                {
+                    "type": "payment",
+                    "destination": Keypair.random().public_key,
+                    "asset": "XLM",
+                    "amount": "1",
+                },
+                {"type": "manage_data", "data_name": "hello", "data_value": "world"},
+            ],
+        }
+
+        xdr = await stellar_build_xdr(data)
+
+        transaction = TransactionEnvelope.from_xdr(
+            xdr, Network.PUBLIC_NETWORK_PASSPHRASE
+        ).transaction
+
+        assert transaction.fee == 10101 * 2
+        max_time = transaction.preconditions.time_bounds.max_time
+        assert before + week <= max_time <= int(time()) + week
+
+    @pytest.mark.asyncio
+    async def test_stellar_build_xdr_rejects_past_valid_until(
+        self, horizon_test_server
+    ):
+        """valid_until в прошлом — ExpiredBuildXdrError после загрузки аккаунта."""
+        root_key = Keypair.random().public_key
+        horizon_test_server.set_account(root_key, sequence="100")
+
+        data = {
+            "publicKey": root_key,
+            "operations": [
+                {
+                    "type": "payment",
+                    "destination": Keypair.random().public_key,
+                    "asset": "XLM",
+                    "amount": "1",
+                }
+            ],
+        }
+
+        with pytest.raises(
+            ExpiredBuildXdrError, match="valid_until must be in the future"
+        ):
+            await stellar_build_xdr(data, valid_until=int(time()) - 1)
