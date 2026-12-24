@@ -878,6 +878,49 @@ def decode_scval(val):
             lo = val.i128.lo.uint64
             return str((hi << 64) + lo)
 
+        # i32 / u64 / i64
+        if hasattr(val, "i32") and val.i32 is not None:
+            return str(val.i32.int32)
+        if hasattr(val, "u64") and val.u64 is not None:
+            return str(val.u64.uint64)
+        if hasattr(val, "i64") and val.i64 is not None:
+            return str(val.i64.int64)
+
+        # TimePoint и Duration — секунды
+        if hasattr(val, "timepoint") and val.timepoint is not None:
+            return str(val.timepoint.time_point.uint64)
+        if hasattr(val, "duration") and val.duration is not None:
+            return str(val.duration.duration.uint64)
+
+        # u256 и i256: четыре 64-битные части, старшая знаковая у i256
+        if hasattr(val, "u256") and val.u256:
+            p = val.u256
+            return str(
+                p.lo_lo.uint64
+                + (p.lo_hi.uint64 << 64)
+                + (p.hi_lo.uint64 << 128)
+                + (p.hi_hi.uint64 << 192)
+            )
+        if hasattr(val, "i256") and val.i256:
+            p = val.i256
+            return str(
+                p.lo_lo.uint64
+                + (p.lo_hi.uint64 << 64)
+                + (p.hi_lo.uint64 << 128)
+                + (p.hi_hi.int64 << 192)
+            )
+
+        # Map
+        if hasattr(val, "map") and val.map is not None:
+            return (
+                "{"
+                + ", ".join(
+                    f"{decode_scval(entry.key)}: {decode_scval(entry.val)}"
+                    for entry in val.map.sc_map
+                )
+                + "}"
+            )
+
         return f"None (неизвестный SCVal) (<SCVal [type={val.type.value}, sym={getattr(val.sym, 'sc_symbol', None)}>])"
 
     except Exception as e:
