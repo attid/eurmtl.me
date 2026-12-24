@@ -3,6 +3,7 @@
 """
 
 import base64
+import hashlib
 import json
 import pathlib
 import pytest
@@ -10,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from stellar_sdk import (
     Account,
+    Address,
     Asset,
     Claimant,
     ClaimPredicate,
@@ -22,7 +24,9 @@ from stellar_sdk import (
     TransactionBuilder,
     TransactionEnvelope,
     TrustLineFlags,
+    scval,
 )
+from stellar_sdk import xdr as stellar_xdr
 
 from services.xdr_parser import (
     _parse_transaction_envelope,
@@ -36,6 +40,7 @@ from services.xdr_parser import (
     get_key_sort,
     address_id_to_link,
     pool_id_to_link,
+    contract_id_to_link,
     asset_to_link,
     decode_invoke_host_function,
     decode_xdr_to_text,
@@ -77,6 +82,11 @@ WITHDRAW_WITH_UNKNOWN_SUBINVOCATION_XDR = (
 )
 INIT_STABLESWAP_POOL_WITH_AQUA_TRANSFER_XDR = (
     pathlib.Path("tests/fixtures/xdr/init_stableswap_pool_with_aqua_transfer.xdr")
+    .read_text()
+    .strip()
+)
+CREATE_CONTRACT_V2_CRAFT_FACTORY_XDR = (
+    pathlib.Path("tests/fixtures/xdr/create_contract_v2_craft_factory.xdr")
     .read_text()
     .strip()
 )
@@ -624,143 +634,70 @@ class TestXDRConversion:
             decode_xdr_to_base64("AAAA", return_json=True)
 
 
+def _contract_address(contract: bytes) -> stellar_xdr.SCAddress:
+    return Address(StrKey.encode_contract(contract)).to_xdr_sc_address()
+
+
+def _invoke_contract(
+    function: bytes, args: list[stellar_xdr.SCVal], contract: bytes
+) -> stellar_xdr.InvokeContractArgs:
+    return stellar_xdr.InvokeContractArgs(
+        contract_address=_contract_address(contract),
+        function_name=stellar_xdr.SCSymbol(function),
+        args=args,
+    )
+
+
+def _authorized_invocation(
+    contract_fn: stellar_xdr.InvokeContractArgs, *sub_invocations
+) -> stellar_xdr.SorobanAuthorizedInvocation:
+    return stellar_xdr.SorobanAuthorizedInvocation(
+        function=stellar_xdr.SorobanAuthorizedFunction(
+            type=stellar_xdr.SorobanAuthorizedFunctionType.SOROBAN_AUTHORIZED_FUNCTION_TYPE_CONTRACT_FN,
+            contract_fn=contract_fn,
+        ),
+        sub_invocations=list(sub_invocations),
+    )
+
+
+def _transfer_args(
+    source: str, destination_contract: bytes, amount: int
+) -> list[stellar_xdr.SCVal]:
+    return [
+        scval.to_address(Address(source)),
+        scval.to_address(Address(StrKey.encode_contract(destination_contract))),
+        scval.to_int128(amount),
+    ]
+
+
 class TestScValDecoding:
     def test_decode_scval_handles_account_address_symbol_vector_and_integers(self):
         account_id = Keypair.random().public_key
-        account_bytes = StrKey.decode_ed25519_public_key(account_id)
+        contract_id = StrKey.encode_contract(bytes.fromhex("ab" * 32))
 
-        account_scval = SimpleNamespace(
-            type=SimpleNamespace(value=18),
-            address=SimpleNamespace(
-                type=SimpleNamespace(value=0),
-                account_id=SimpleNamespace(
-                    account_id=SimpleNamespace(
-                        ed25519=SimpleNamespace(uint256=account_bytes)
-                    )
-                ),
-                contract_id=None,
-            ),
-            sym=None,
-            str=None,
-            vec=None,
-            u128=None,
-            i128=None,
-        )
-        symbol_scval = SimpleNamespace(
-            type=SimpleNamespace(value=1),
-            address=None,
-            sym=SimpleNamespace(sc_symbol=b"swap"),
-            str=None,
-            vec=None,
-            u128=None,
-            i128=None,
-        )
-        vector_scval = SimpleNamespace(
-            type=SimpleNamespace(value=2),
-            address=None,
-            sym=None,
-            str=None,
-            vec=SimpleNamespace(sc_vec=[symbol_scval]),
-            u128=None,
-            i128=None,
-        )
-        u128_scval = SimpleNamespace(
-            type=SimpleNamespace(value=3),
-            address=None,
-            sym=None,
-            str=None,
-            vec=None,
-            u128=SimpleNamespace(
-                lo=SimpleNamespace(uint64=5), hi=SimpleNamespace(uint64=1)
-            ),
-            i128=None,
-        )
-        i128_scval = SimpleNamespace(
-            type=SimpleNamespace(value=4),
-            address=None,
-            sym=None,
-            str=None,
-            vec=None,
-            u128=None,
-            i128=SimpleNamespace(
-                lo=SimpleNamespace(uint64=7), hi=SimpleNamespace(int64=1)
-            ),
-        )
-        bool_scval = SimpleNamespace(
-            type=SimpleNamespace(value=3),
-            address=None,
-            sym=None,
-            str=None,
-            vec=None,
-            u128=None,
-            i128=None,
-            b=True,
-        )
-        non_bool_i128_scval = SimpleNamespace(
-            type=SimpleNamespace(value=10),
-            address=None,
-            sym=None,
-            str=None,
-            vec=None,
-            u128=None,
-            i128=SimpleNamespace(
-                lo=SimpleNamespace(uint64=12), hi=SimpleNamespace(int64=0)
-            ),
-            b=None,
-        )
-        u32_scval = SimpleNamespace(
-            type=SimpleNamespace(value=3),
-            address=None,
-            sym=None,
-            str=None,
-            vec=None,
-            u128=None,
-            i128=None,
-            b=None,
-            u32=SimpleNamespace(uint32=500),
-        )
-        bytes_scval = SimpleNamespace(
-            type=SimpleNamespace(value=13),
-            address=None,
-            sym=None,
-            str=None,
-            vec=None,
-            u128=None,
-            i128=None,
-            b=None,
-            bytes=SimpleNamespace(sc_bytes=b"abc"),
-        )
-
-        assert decode_scval(account_scval) == account_id
-        assert decode_scval(symbol_scval) == "swap"
-        assert decode_scval(vector_scval) == "[swap]"
-        assert decode_scval(u128_scval) == str(5 + (1 << 64))
-        assert decode_scval(i128_scval) == str((1 << 64) + 7)
-        assert decode_scval(bool_scval) == "true"
-        assert decode_scval(non_bool_i128_scval) == "12"
-        assert decode_scval(u32_scval) == "500"
-        assert decode_scval(bytes_scval) == "616263"
+        assert decode_scval(scval.to_address(Address(account_id))) == account_id
+        assert decode_scval(scval.to_address(Address(contract_id))) == contract_id
+        assert decode_scval(scval.to_symbol("swap")) == "swap"
+        assert decode_scval(scval.to_vec([scval.to_symbol("swap")])) == "[swap]"
+        assert decode_scval(scval.to_uint128(5 + (1 << 64))) == str(5 + (1 << 64))
+        assert decode_scval(scval.to_int128((1 << 64) + 7)) == str((1 << 64) + 7)
+        assert decode_scval(scval.to_bool(True)) == "true"
+        assert decode_scval(scval.to_bool(False)) == "false"
+        assert decode_scval(scval.to_void()) == "Void"
+        assert decode_scval(scval.to_int128(12)) == "12"
+        assert decode_scval(scval.to_uint32(500)) == "500"
+        assert decode_scval(scval.to_bytes(b"abc")) == "616263"
 
     def test_decode_scval_handles_unknown_and_error_cases(self):
-        unknown_scval = SimpleNamespace(
-            type=SimpleNamespace(value=99),
-            address=None,
-            sym=None,
-            str=None,
-            vec=None,
-            u128=None,
-            i128=None,
+        unknown_scval = stellar_xdr.SCVal(
+            type=stellar_xdr.SCValType.SCV_LEDGER_KEY_CONTRACT_INSTANCE
+        )
+        broken_scval = stellar_xdr.SCVal(
+            type=stellar_xdr.SCValType.SCV_SYMBOL, sym=stellar_xdr.SCSymbol(b"\xff")
         )
 
-        class BrokenType:
-            @property
-            def value(self):
-                raise RuntimeError("boom")
-
-        broken_scval = SimpleNamespace(type=BrokenType(), sym=None)
-
         assert "неизвестный SCVal" in decode_scval(unknown_scval)
-        assert "<error decoding SCVal: boom>" == decode_scval(broken_scval)
+        assert decode_scval(broken_scval).startswith("<error decoding SCVal:")
 
 
 def test_update_memo_in_xdr_replaces_existing_memo():
@@ -837,53 +774,120 @@ async def test_asset_to_link_and_simulated_ledger_helpers_cover_cache_and_balanc
     assert ledger.is_asset_new(Asset.native()) is False
 
 
+def _invoke_host_function_op(
+    host_function: stellar_xdr.HostFunction,
+) -> stellar_xdr.InvokeHostFunctionOp:
+    return stellar_xdr.InvokeHostFunctionOp(host_function=host_function, auth=[])
+
+
 @pytest.mark.asyncio
 async def test_decode_invoke_host_function_supports_multiple_host_function_shapes():
-    contract_bytes = bytes.fromhex("ab" * 32)
-    invoke_operation = SimpleNamespace(
-        host_function=SimpleNamespace(
-            type="invoke",
-            invoke_contract=SimpleNamespace(
-                contract_address=SimpleNamespace(
-                    contract_id=SimpleNamespace(
-                        contract_id=SimpleNamespace(hash=contract_bytes)
-                    )
+    contract = bytes.fromhex("ab" * 32)
+    deployer = Keypair.random().public_key
+    wasm = b"\x01\x02"
+    wasm_hash = bytes.fromhex("cd" * 32)
+    salt = bytes.fromhex("ee" * 32)
+
+    from_address = stellar_xdr.ContractIDPreimage(
+        type=stellar_xdr.ContractIDPreimageType.CONTRACT_ID_PREIMAGE_FROM_ADDRESS,
+        from_address=stellar_xdr.ContractIDPreimageFromAddress(
+            address=Address(deployer).to_xdr_sc_address(),
+            salt=stellar_xdr.Uint256(salt),
+        ),
+    )
+    from_asset = stellar_xdr.ContractIDPreimage(
+        type=stellar_xdr.ContractIDPreimageType.CONTRACT_ID_PREIMAGE_FROM_ASSET,
+        from_asset=Asset("USD", deployer).to_xdr_object(),
+    )
+    wasm_executable = stellar_xdr.ContractExecutable(
+        type=stellar_xdr.ContractExecutableType.CONTRACT_EXECUTABLE_WASM,
+        wasm_hash=stellar_xdr.Hash(wasm_hash),
+    )
+
+    invoke_lines = await decode_invoke_host_function(
+        _invoke_host_function_op(
+            stellar_xdr.HostFunction(
+                type=stellar_xdr.HostFunctionType.HOST_FUNCTION_TYPE_INVOKE_CONTRACT,
+                invoke_contract=_invoke_contract(b"swap", [scval.to_void()], contract),
+            )
+        )
+    )
+    create_lines = await decode_invoke_host_function(
+        _invoke_host_function_op(
+            stellar_xdr.HostFunction(
+                type=stellar_xdr.HostFunctionType.HOST_FUNCTION_TYPE_CREATE_CONTRACT,
+                create_contract=stellar_xdr.CreateContractArgs(
+                    contract_id_preimage=from_address, executable=wasm_executable
                 ),
-                function_name=SimpleNamespace(sc_symbol=b"swap"),
-                args=[SimpleNamespace(type=SimpleNamespace(value=0))],
-            ),
-            create_contract=None,
-            install_contract_code=None,
+            )
         )
     )
-    create_operation = SimpleNamespace(
-        host_function=SimpleNamespace(
-            type="create",
-            invoke_contract=None,
-            create_contract=SimpleNamespace(
-                contract_id_preimage=SimpleNamespace(type=SimpleNamespace(value=0)),
-                executable=SimpleNamespace(type="wasm"),
-            ),
-            install_contract_code=None,
+    create_v2_lines = await decode_invoke_host_function(
+        _invoke_host_function_op(
+            stellar_xdr.HostFunction(
+                type=stellar_xdr.HostFunctionType.HOST_FUNCTION_TYPE_CREATE_CONTRACT_V2,
+                create_contract_v2=stellar_xdr.CreateContractArgsV2(
+                    contract_id_preimage=from_asset,
+                    executable=stellar_xdr.ContractExecutable(
+                        type=stellar_xdr.ContractExecutableType.CONTRACT_EXECUTABLE_STELLAR_ASSET
+                    ),
+                    constructor_args=[
+                        scval.to_string("craft-factory"),
+                        scval.to_bool(True),
+                    ],
+                ),
+            )
         )
     )
-    install_operation = SimpleNamespace(
-        host_function=SimpleNamespace(
-            type="install",
-            invoke_contract=None,
-            create_contract=None,
-            install_contract_code=SimpleNamespace(hash=b"\x01\x02"),
+    install_lines = await decode_invoke_host_function(
+        _invoke_host_function_op(
+            stellar_xdr.HostFunction(
+                type=stellar_xdr.HostFunctionType.HOST_FUNCTION_TYPE_UPLOAD_CONTRACT_WASM,
+                wasm=wasm,
+            )
         )
     )
 
-    invoke_lines = await decode_invoke_host_function(invoke_operation)
-    create_lines = await decode_invoke_host_function(create_operation)
-    install_lines = await decode_invoke_host_function(install_operation)
+    assert invoke_lines == [
+        "      Contract call: "
+        f"{contract_id_to_link(StrKey.encode_contract(contract))}.swap(Void)"
+    ]
+    assert create_lines == [
+        "      Create Contract:",
+        "        Contract ID Preimage: "
+        f"from address {address_id_to_link(deployer)} (salt: {salt.hex()})",
+        f"        Executable: WASM {wasm_hash.hex()}",
+    ]
+    assert create_v2_lines == [
+        "      Create Contract (V2):",
+        f"        Contract ID Preimage: from asset USD:{deployer}",
+        "        Executable: Stellar Asset",
+        '        Constructor arguments: "craft-factory", true',
+    ]
+    assert install_lines == [
+        f"      Install Contract Code (Hash: {hashlib.sha256(wasm).hexdigest()})"
+    ]
 
-    assert any("Contract call:" in line for line in invoke_lines)
-    assert any(".swap(" in line for line in invoke_lines)
-    assert any("Create Contract" in line for line in create_lines)
-    assert any("Install Contract Code" in line for line in install_lines)
+
+@pytest.mark.asyncio
+async def test_decode_invoke_host_function_describes_create_contract_v2_from_mainnet():
+    operation = TransactionEnvelope.from_xdr(
+        CREATE_CONTRACT_V2_CRAFT_FACTORY_XDR, Network.PUBLIC_NETWORK_PASSPHRASE
+    ).transaction.operations[0]
+
+    lines = await decode_invoke_host_function(operation)
+
+    deployer = "GDLTH4KKMA4R2JGKA7XKI5DLHJBUT42D5RHVK6SS6YHZZLHVLCWJAYXI"
+    assert lines[:3] == [
+        "      Create Contract (V2):",
+        "        Contract ID Preimage: "
+        f"from address {address_id_to_link(deployer)} "
+        "(salt: 63726177642d666163746f72792d323032362d31322d32332d6d61696e6e6574)",
+        "        Executable: WASM "
+        "02fb8e2bc05c5d032e100c12f8c88da54e2425b214915b10d4bc70e113b462a4",
+    ]
+    assert len(lines) == 4
+    assert lines[3].startswith("        Constructor arguments: ")
 
 
 class _DummyDbPool:
@@ -1196,52 +1200,14 @@ async def test_decode_xdr_to_text_from_withdraw_fixture_warns_about_unknown_subi
 @pytest.mark.asyncio
 async def test_render_sub_invocation_summary_formats_native_as_xlm_and_scales_raw():
     source_kp = Keypair.random()
-    source_bytes = StrKey.decode_ed25519_public_key(source_kp.public_key)
     destination_contract = bytes.fromhex("ab" * 32)
     native_contract = bytes.fromhex("cd" * 32)
 
-    invocation = SimpleNamespace(
-        function=SimpleNamespace(
-            contract_fn=SimpleNamespace(
-                contract_address=SimpleNamespace(
-                    contract_id=SimpleNamespace(
-                        contract_id=SimpleNamespace(hash=native_contract)
-                    )
-                ),
-                function_name=SimpleNamespace(sc_symbol=b"transfer"),
-                args=[
-                    SimpleNamespace(
-                        type=SimpleNamespace(value=18),
-                        address=SimpleNamespace(
-                            type=SimpleNamespace(value=0),
-                            account_id=SimpleNamespace(
-                                account_id=SimpleNamespace(
-                                    ed25519=SimpleNamespace(uint256=source_bytes)
-                                )
-                            ),
-                            contract_id=None,
-                        ),
-                    ),
-                    SimpleNamespace(
-                        type=SimpleNamespace(value=18),
-                        address=SimpleNamespace(
-                            type=SimpleNamespace(value=1),
-                            account_id=None,
-                            contract_id=SimpleNamespace(
-                                contract_id=SimpleNamespace(hash=destination_contract)
-                            ),
-                        ),
-                    ),
-                    SimpleNamespace(
-                        type=SimpleNamespace(value=10),
-                        i128=SimpleNamespace(
-                            lo=SimpleNamespace(uint64=10_000_000),
-                            hi=SimpleNamespace(int64=0),
-                        ),
-                        b=None,
-                    ),
-                ],
-            )
+    invocation = _authorized_invocation(
+        _invoke_contract(
+            b"transfer",
+            _transfer_args(source_kp.public_key, destination_contract, 10_000_000),
+            native_contract,
         )
     )
 
@@ -1258,79 +1224,36 @@ async def test_render_sub_invocation_summary_formats_native_as_xlm_and_scales_ra
 @pytest.mark.asyncio
 async def test_render_auth_sub_invocation_summaries_renders_generic_nested_calls():
     source_kp = Keypair.random()
-    source_bytes = StrKey.decode_ed25519_public_key(source_kp.public_key)
     destination_contract = bytes.fromhex("ab" * 32)
     token_contract = bytes.fromhex("cd" * 32)
     unknown_contract = bytes.fromhex("ef" * 32)
 
-    transfer_invocation = SimpleNamespace(
-        function=SimpleNamespace(
-            contract_fn=SimpleNamespace(
-                contract_address=SimpleNamespace(
-                    contract_id=SimpleNamespace(
-                        contract_id=SimpleNamespace(hash=token_contract)
-                    )
-                ),
-                function_name=SimpleNamespace(sc_symbol=b"transfer"),
-                args=[
-                    SimpleNamespace(
-                        type=SimpleNamespace(value=18),
-                        address=SimpleNamespace(
-                            type=SimpleNamespace(value=0),
-                            account_id=SimpleNamespace(
-                                account_id=SimpleNamespace(
-                                    ed25519=SimpleNamespace(uint256=source_bytes)
-                                )
-                            ),
-                            contract_id=None,
-                        ),
-                    ),
-                    SimpleNamespace(
-                        type=SimpleNamespace(value=18),
-                        address=SimpleNamespace(
-                            type=SimpleNamespace(value=1),
-                            account_id=None,
-                            contract_id=SimpleNamespace(
-                                contract_id=SimpleNamespace(hash=destination_contract)
-                            ),
-                        ),
-                    ),
-                    SimpleNamespace(
-                        type=SimpleNamespace(value=10),
-                        i128=SimpleNamespace(
-                            lo=SimpleNamespace(uint64=10_000_000),
-                            hi=SimpleNamespace(int64=0),
-                        ),
-                        b=None,
-                    ),
-                ],
-                sub_invocations=[],
-            )
-        ),
-        sub_invocations=[],
+    root_function = _invoke_contract(b"swap", [], token_contract)
+    transfer_invocation = _authorized_invocation(
+        _invoke_contract(
+            b"transfer",
+            _transfer_args(source_kp.public_key, destination_contract, 10_000_000),
+            token_contract,
+        )
     )
-    approve_invocation = SimpleNamespace(
-        function=SimpleNamespace(
-            contract_fn=SimpleNamespace(
-                contract_address=SimpleNamespace(
-                    contract_id=SimpleNamespace(
-                        contract_id=SimpleNamespace(hash=unknown_contract)
-                    )
-                ),
-                function_name=SimpleNamespace(sc_symbol=b"approve"),
-                args=[],
-            )
-        ),
-        sub_invocations=[],
+    approve_invocation = _authorized_invocation(
+        _invoke_contract(b"approve", [], unknown_contract)
     )
-    operation = SimpleNamespace(
+    operation = stellar_xdr.InvokeHostFunctionOp(
+        host_function=stellar_xdr.HostFunction(
+            type=stellar_xdr.HostFunctionType.HOST_FUNCTION_TYPE_INVOKE_CONTRACT,
+            invoke_contract=root_function,
+        ),
         auth=[
-            SimpleNamespace(
-                root_invocation=SimpleNamespace(
-                    sub_invocations=[transfer_invocation, approve_invocation]
-                )
+            stellar_xdr.SorobanAuthorizationEntry(
+                credentials=stellar_xdr.SorobanCredentials(
+                    type=stellar_xdr.SorobanCredentialsType.SOROBAN_CREDENTIALS_SOURCE_ACCOUNT
+                ),
+                root_invocation=_authorized_invocation(
+                    root_function, transfer_invocation, approve_invocation
+                ),
             )
-        ]
+        ],
     )
 
     with patch(
@@ -1350,75 +1273,17 @@ async def test_render_auth_sub_invocation_summaries_renders_generic_nested_calls
 @pytest.mark.asyncio
 async def test_render_sub_invocation_summary_formats_burn_and_generic_nested_calls():
     source_kp = Keypair.random()
-    source_bytes = StrKey.decode_ed25519_public_key(source_kp.public_key)
     token_contract = bytes.fromhex("cd" * 32)
+    source = scval.to_address(Address(source_kp.public_key))
 
-    burn_invocation = SimpleNamespace(
-        function=SimpleNamespace(
-            contract_fn=SimpleNamespace(
-                contract_address=SimpleNamespace(
-                    contract_id=SimpleNamespace(
-                        contract_id=SimpleNamespace(hash=token_contract)
-                    )
-                ),
-                function_name=SimpleNamespace(sc_symbol=b"burn"),
-                args=[
-                    SimpleNamespace(
-                        type=SimpleNamespace(value=18),
-                        address=SimpleNamespace(
-                            type=SimpleNamespace(value=0),
-                            account_id=SimpleNamespace(
-                                account_id=SimpleNamespace(
-                                    ed25519=SimpleNamespace(uint256=source_bytes)
-                                )
-                            ),
-                            contract_id=None,
-                        ),
-                    ),
-                    SimpleNamespace(
-                        type=SimpleNamespace(value=10),
-                        i128=SimpleNamespace(
-                            lo=SimpleNamespace(uint64=142_949_196),
-                            hi=SimpleNamespace(int64=0),
-                        ),
-                        b=None,
-                    ),
-                ],
-            )
+    burn_invocation = _authorized_invocation(
+        _invoke_contract(
+            b"burn", [source, scval.to_int128(142_949_196)], token_contract
         )
     )
-    approve_invocation = SimpleNamespace(
-        function=SimpleNamespace(
-            contract_fn=SimpleNamespace(
-                contract_address=SimpleNamespace(
-                    contract_id=SimpleNamespace(
-                        contract_id=SimpleNamespace(hash=token_contract)
-                    )
-                ),
-                function_name=SimpleNamespace(sc_symbol=b"approve"),
-                args=[
-                    SimpleNamespace(
-                        type=SimpleNamespace(value=18),
-                        address=SimpleNamespace(
-                            type=SimpleNamespace(value=0),
-                            account_id=SimpleNamespace(
-                                account_id=SimpleNamespace(
-                                    ed25519=SimpleNamespace(uint256=source_bytes)
-                                )
-                            ),
-                            contract_id=None,
-                        ),
-                    ),
-                    SimpleNamespace(
-                        type=SimpleNamespace(value=10),
-                        i128=SimpleNamespace(
-                            lo=SimpleNamespace(uint64=10_000_000),
-                            hi=SimpleNamespace(int64=0),
-                        ),
-                        b=None,
-                    ),
-                ],
-            )
+    approve_invocation = _authorized_invocation(
+        _invoke_contract(
+            b"approve", [source, scval.to_int128(10_000_000)], token_contract
         )
     )
 

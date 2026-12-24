@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import hashlib
 import json
 import copy
 from datetime import datetime, timezone
@@ -33,6 +34,7 @@ from stellar_sdk import (
     LiquidityPoolDeposit,
     StrKey,
 )
+from stellar_sdk import xdr as stellar_xdr
 from stellar_sdk.operation.create_claimable_balance import ClaimPredicateType
 
 from infrastructure.repositories.transaction_repository import TransactionRepository
@@ -601,7 +603,7 @@ async def decode_invoke_host_function(operation):
     try:
         hf = operation.host_function
 
-        if hasattr(hf, "invoke_contract") and hf.invoke_contract:
+        if hf.invoke_contract:
             ic = hf.invoke_contract
             contract_id_str = _decode_contract_address_to_string(ic.contract_address)
             fn = _decode_sc_symbol(ic.function_name)
@@ -613,19 +615,23 @@ async def decode_invoke_host_function(operation):
             )
             result.extend(await _render_auth_sub_invocation_summaries(operation))
 
-        elif hasattr(hf, "create_contract") and hf.create_contract:
-            cc = hf.create_contract
-            result.append("      Create Contract:")
-            if cc.contract_id_preimage:
-                result.append(
-                    f"        Contract ID Preimage: {decode_scval(cc.contract_id_preimage)}"
-                )
-            if cc.executable:
-                result.append(f"        Executable Type: {cc.executable.type}")
-
-        elif hasattr(hf, "install_contract_code") and hf.install_contract_code:
+        elif hf.create_contract_v2:
+            cc = hf.create_contract_v2
+            result.append("      Create Contract (V2):")
+            result.extend(_render_create_contract(cc))
             result.append(
-                f"      Install Contract Code (Hash: {hf.install_contract_code.hash.hex()})"
+                "        Constructor arguments: "
+                + ", ".join(_render_call_argument(arg) for arg in cc.constructor_args)
+            )
+
+        elif hf.create_contract:
+            result.append("      Create Contract:")
+            result.extend(_render_create_contract(hf.create_contract))
+
+        elif hf.wasm is not None:
+            # Загружаемый WASM лежит в сети по хешу SHA-256 от байт кода.
+            result.append(
+                f"      Install Contract Code (Hash: {hashlib.sha256(hf.wasm).hexdigest()})"
             )
 
     except Exception as e:
@@ -659,16 +665,66 @@ def _decode_sc_string_value(sc_string) -> str:
     return str(raw)
 
 
+def _sc_address_to_string(address) -> str | None:
+    """StrKey аккаунта или контракта; None для прочих типов SCAddress."""
+    if address.type.value == 0 and address.account_id:
+        return StrKey.encode_ed25519_public_key(
+            address.account_id.account_id.ed25519.uint256
+        )
+    if address.type.value == 1 and address.contract_id:
+        return StrKey.encode_contract(_contract_id_bytes(address))
+    return None
+
+
+def _sc_address_to_link(address) -> str:
+    key = _sc_address_to_string(address)
+    if key is None:
+        return "None (SCAddress error)"
+    if key.startswith("G"):
+        return address_id_to_link(key)
+    return contract_id_to_link(key)
+
+
+def _render_contract_id_preimage(preimage) -> str:
+    if (
+        preimage.type
+        == stellar_xdr.ContractIDPreimageType.CONTRACT_ID_PREIMAGE_FROM_ADDRESS
+    ):
+        from_address = preimage.from_address
+        return (
+            f"from address {_sc_address_to_link(from_address.address)} "
+            f"(salt: {from_address.salt.uint256.hex()})"
+        )
+    asset = Asset.from_xdr_object(preimage.from_asset)
+    if asset.is_native():
+        return "from asset XLM"
+    return f"from asset {asset.code}:{asset.issuer}"
+
+
+def _render_contract_executable(executable) -> str:
+    if executable.type == stellar_xdr.ContractExecutableType.CONTRACT_EXECUTABLE_WASM:
+        return f"WASM {executable.wasm_hash.hash.hex()}"
+    if (
+        executable.type
+        == stellar_xdr.ContractExecutableType.CONTRACT_EXECUTABLE_STELLAR_ASSET
+    ):
+        return "Stellar Asset"
+    return executable.type.name
+
+
+def _render_create_contract(args) -> list[str]:
+    return [
+        "        Contract ID Preimage: "
+        f"{_render_contract_id_preimage(args.contract_id_preimage)}",
+        f"        Executable: {_render_contract_executable(args.executable)}",
+    ]
+
+
 def _render_call_argument(val) -> str:
     if val.type.value == 18:
         addr = val.address
-        if addr and addr.type.value == 0 and addr.account_id:
-            account_id_bytes = addr.account_id.account_id.ed25519.uint256
-            return address_id_to_link(
-                StrKey.encode_ed25519_public_key(account_id_bytes)
-            )
-        if addr and addr.type.value == 1 and addr.contract_id:
-            return contract_id_to_link(StrKey.encode_contract(_contract_id_bytes(addr)))
+        if addr and addr.type.value in (0, 1):
+            return _sc_address_to_link(addr)
 
     if hasattr(val, "str") and val.str is not None:
         return json.dumps(_decode_sc_string_value(val.str), ensure_ascii=False)
@@ -771,8 +827,8 @@ def _format_sub_invocation_amount(amount_raw: str) -> str:
 
 def decode_scval(val):
     try:
-        # Void (пустой SCVal)
-        if val.type.value == 0:
+        # Void (пустой SCVal): в SDK SCV_VOID = 1, SCV_BOOL = 0.
+        if val.type.value == 1:
             return "Void"
 
         # Адрес
