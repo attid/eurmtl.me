@@ -845,7 +845,9 @@ async def test_decode_invoke_host_function_supports_multiple_host_function_shape
             type="invoke",
             invoke_contract=SimpleNamespace(
                 contract_address=SimpleNamespace(
-                    contract_id=SimpleNamespace(hash=contract_bytes)
+                    contract_id=SimpleNamespace(
+                        contract_id=SimpleNamespace(hash=contract_bytes)
+                    )
                 ),
                 function_name=SimpleNamespace(sc_symbol=b"swap"),
                 args=[SimpleNamespace(type=SimpleNamespace(value=0))],
@@ -1202,7 +1204,9 @@ async def test_render_sub_invocation_summary_formats_native_as_xlm_and_scales_ra
         function=SimpleNamespace(
             contract_fn=SimpleNamespace(
                 contract_address=SimpleNamespace(
-                    contract_id=SimpleNamespace(hash=native_contract)
+                    contract_id=SimpleNamespace(
+                        contract_id=SimpleNamespace(hash=native_contract)
+                    )
                 ),
                 function_name=SimpleNamespace(sc_symbol=b"transfer"),
                 args=[
@@ -1223,7 +1227,9 @@ async def test_render_sub_invocation_summary_formats_native_as_xlm_and_scales_ra
                         address=SimpleNamespace(
                             type=SimpleNamespace(value=1),
                             account_id=None,
-                            contract_id=SimpleNamespace(hash=destination_contract),
+                            contract_id=SimpleNamespace(
+                                contract_id=SimpleNamespace(hash=destination_contract)
+                            ),
                         ),
                     ),
                     SimpleNamespace(
@@ -1261,7 +1267,9 @@ async def test_render_auth_sub_invocation_summaries_renders_generic_nested_calls
         function=SimpleNamespace(
             contract_fn=SimpleNamespace(
                 contract_address=SimpleNamespace(
-                    contract_id=SimpleNamespace(hash=token_contract)
+                    contract_id=SimpleNamespace(
+                        contract_id=SimpleNamespace(hash=token_contract)
+                    )
                 ),
                 function_name=SimpleNamespace(sc_symbol=b"transfer"),
                 args=[
@@ -1282,7 +1290,9 @@ async def test_render_auth_sub_invocation_summaries_renders_generic_nested_calls
                         address=SimpleNamespace(
                             type=SimpleNamespace(value=1),
                             account_id=None,
-                            contract_id=SimpleNamespace(hash=destination_contract),
+                            contract_id=SimpleNamespace(
+                                contract_id=SimpleNamespace(hash=destination_contract)
+                            ),
                         ),
                     ),
                     SimpleNamespace(
@@ -1303,7 +1313,9 @@ async def test_render_auth_sub_invocation_summaries_renders_generic_nested_calls
         function=SimpleNamespace(
             contract_fn=SimpleNamespace(
                 contract_address=SimpleNamespace(
-                    contract_id=SimpleNamespace(hash=unknown_contract)
+                    contract_id=SimpleNamespace(
+                        contract_id=SimpleNamespace(hash=unknown_contract)
+                    )
                 ),
                 function_name=SimpleNamespace(sc_symbol=b"approve"),
                 args=[],
@@ -1345,7 +1357,9 @@ async def test_render_sub_invocation_summary_formats_burn_and_generic_nested_cal
         function=SimpleNamespace(
             contract_fn=SimpleNamespace(
                 contract_address=SimpleNamespace(
-                    contract_id=SimpleNamespace(hash=token_contract)
+                    contract_id=SimpleNamespace(
+                        contract_id=SimpleNamespace(hash=token_contract)
+                    )
                 ),
                 function_name=SimpleNamespace(sc_symbol=b"burn"),
                 args=[
@@ -1377,7 +1391,9 @@ async def test_render_sub_invocation_summary_formats_burn_and_generic_nested_cal
         function=SimpleNamespace(
             contract_fn=SimpleNamespace(
                 contract_address=SimpleNamespace(
-                    contract_id=SimpleNamespace(hash=token_contract)
+                    contract_id=SimpleNamespace(
+                        contract_id=SimpleNamespace(hash=token_contract)
+                    )
                 ),
                 function_name=SimpleNamespace(sc_symbol=b"approve"),
                 args=[

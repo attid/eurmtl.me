@@ -343,7 +343,7 @@ def test_build_create_campaign_footprint_lists_code_and_storage_keys():
         stellar_xdr.LedgerEntryType.CONTRACT_DATA
     }
     instance_contracts = [
-        StrKey.encode_contract(key.contract_data.contract.contract_id.hash)
+        StrKey.encode_contract(key.contract_data.contract.contract_id.contract_id.hash)
         for key in read_write
         if key.contract_data.key.type
         == stellar_xdr.SCValType.SCV_LEDGER_KEY_CONTRACT_INSTANCE
@@ -355,9 +355,9 @@ def test_build_create_campaign_footprint_lists_code_and_storage_keys():
     assert campaign_at[1].u32.uint32 == 6
     campaign_info = read_write[2].contract_data.key.vec.sc_vec
     assert campaign_info[0].sym.sc_symbol == b"CampaignInfo"
-    assert StrKey.encode_contract(campaign_info[1].address.contract_id.hash) == (
-        CAMPAIGN_ID
-    )
+    assert StrKey.encode_contract(
+        campaign_info[1].address.contract_id.contract_id.hash
+    ) == (CAMPAIGN_ID)
     active_at = read_write[3].contract_data.key.vec.sc_vec
     assert active_at[0].sym.sc_symbol == b"ActiveAt"
     assert active_at[1].u32.uint32 == 4

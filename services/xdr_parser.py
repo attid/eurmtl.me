@@ -640,11 +640,16 @@ def _decode_sc_symbol(symbol) -> str:
     return str(symbol)
 
 
+def _contract_id_bytes(address) -> bytes:
+    # stellar-sdk 17: SCAddress.contract_id — это ContractID(Hash(bytes)).
+    return address.contract_id.contract_id.hash
+
+
 def _decode_contract_address_to_string(address) -> str:
     try:
-        return StrKey.encode_contract(address.contract_id.hash)
+        return StrKey.encode_contract(_contract_id_bytes(address))
     except Exception:
-        return address.contract_id.hash.hex()
+        return _contract_id_bytes(address).hex()
 
 
 def _decode_sc_string_value(sc_string) -> str:
@@ -663,7 +668,7 @@ def _render_call_argument(val) -> str:
                 StrKey.encode_ed25519_public_key(account_id_bytes)
             )
         if addr and addr.type.value == 1 and addr.contract_id:
-            return contract_id_to_link(StrKey.encode_contract(addr.contract_id.hash))
+            return contract_id_to_link(StrKey.encode_contract(_contract_id_bytes(addr)))
 
     if hasattr(val, "str") and val.str is not None:
         return json.dumps(_decode_sc_string_value(val.str), ensure_ascii=False)
@@ -779,7 +784,7 @@ def decode_scval(val):
                 account_id_bytes = addr.account_id.account_id.ed25519.uint256
                 return StrKey.encode_ed25519_public_key(account_id_bytes)
             elif addr.type.value == 1 and addr.contract_id:
-                return StrKey.encode_contract(addr.contract_id.hash)
+                return StrKey.encode_contract(_contract_id_bytes(addr))
             else:
                 return "None (SCAddress error)"
 

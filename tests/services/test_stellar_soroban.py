@@ -437,7 +437,7 @@ async def test_prepare_contract_transaction_uri_with_footprint_sets_resources_an
     assert transaction.fee == 10_000 + 1_000_000
     assert transaction.soroban_data.resource_fee.int64 == 1_000_000
     assert transaction.soroban_data.resources.instructions.uint32 == 20_000_000
-    assert transaction.soroban_data.resources.read_bytes.uint32 == 100_000
+    assert transaction.soroban_data.resources.disk_read_bytes.uint32 == 100_000
     assert transaction.soroban_data.resources.write_bytes.uint32 == 20_000
     assert (
         transaction.soroban_data.resources.footprint.read_only[0].to_xdr_bytes()

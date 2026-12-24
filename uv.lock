@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.13'",
@@ -1504,7 +1504,7 @@ wheels = [
 
 [[package]]
 name = "stellar-sdk"
-version = "12.3.0"
+version = "17.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "mnemonic" },
@@ -1512,13 +1512,12 @@ dependencies = [
     { name = "pynacl" },
     { name = "requests" },
     { name = "requests-sse" },
-    { name = "toml" },
     { name = "typing-extensions" },
     { name = "xdrlib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/1f/d0/2ab68c1c61abc5ae7219f5850e2d575a48e30ea9b20a30e31d9c9c21a79e/stellar_sdk-12.3.0.tar.gz", hash = "sha256:b6b83a718bef320af10fcf2a7b97bfc7b4d2c29c15ca829cb9a73cb499f14049", size = 297702, upload-time = "2025-06-05T11:00:09.002Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f2/fe/0f95914020c016a3537e39c973e02c18bb5f0a2d53f7d2cec3714b65695c/stellar_sdk-17.1.0.tar.gz", hash = "sha256:26e55ab00cd0e27cf891a751542b70965c7473b281c3039254be09b7144821a4", size = 433672, upload-time = "2026-12-22T10:00:34.799Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2f/a8/ca114520769740f50ac1c1aa6a68a304da7a8a743a164e61537cb78e07f9/stellar_sdk-12.3.0-py3-none-any.whl", hash = "sha256:23bd63877680d5287b497c4a449f2580deed3a339c7d6f13f271424ce057613e", size = 750414, upload-time = "2025-06-05T11:00:07.109Z" },
+    { url = "https://files.pythonhosted.org/packages/c8/0f/306b060cccc4c689d9de4fcedc50e2c27d31826f066701e2286d13446107/stellar_sdk-17.1.0-py3-none-any.whl", hash = "sha256:bb3d04110f5ac79778d435df14ce80d5a20a59c20a58ad11bf22015357c09e19", size = 1000617, upload-time = "2026-12-22T10:00:33.439Z" },
 ]
 
 [package.optional-dependencies]
@@ -1534,15 +1533,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/46/43/d92a7728b89447379b08d30a2853d3e6e6b09571320f2f3a8edbe14538b1/sulguk-0.8.0.tar.gz", hash = "sha256:1329aab0fe1ca6407b5c0cc819001e4182d4f9f7376f53be4b8dda2ec6cbc1b4", size = 26480, upload-time = "2024-05-27T08:08:52.772Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/1a/85/ffeb494780b7f0a03af9d38aa3225bea1ba5ceaaeb3dd30d31163b5b6cce/sulguk-0.8.0-py3-none-any.whl", hash = "sha256:92e391063c8f913cd7d33f23cc8870a4342b2e37a2683c68d91f53a5fef48e2e", size = 28699, upload-time = "2024-05-27T08:08:51.289Z" },
-]
-
-[[package]]
-name = "toml"
-version = "0.10.2"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/be/ba/1f744cdc819428fc6b5084ec34d9b30660f6f9daaf70eead706e3203ec3c/toml-0.10.2.tar.gz", hash = "sha256:b3bda1d108d5dd99f4a20d24d9c348e91c4db7ab1b749200bded2f839ccbe68f", size = 22253, upload-time = "2020-11-01T01:40:22.204Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/44/6f/7120676b6d73228c96e17f1f794d8ab046fc910d781c8d151120c3f1569e/toml-0.10.2-py2.py3-none-any.whl", hash = "sha256:806143ae5bfb6a3c6e736a764057db0e6a0e05e338b5630894a5f779cabb4f9b", size = 16588, upload-time = "2020-11-01T01:40:20.672Z" },
 ]
 
 [[package]]
