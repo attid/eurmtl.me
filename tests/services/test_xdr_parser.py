@@ -687,6 +687,31 @@ class TestScValDecoding:
         assert decode_scval(scval.to_int128(12)) == "12"
         assert decode_scval(scval.to_uint32(500)) == "500"
         assert decode_scval(scval.to_bytes(b"abc")) == "616263"
+        assert decode_scval(scval.to_int32(-7)) == "-7"
+        assert decode_scval(scval.to_uint64(1 << 63)) == str(1 << 63)
+        assert decode_scval(scval.to_int64(-(1 << 62))) == str(-(1 << 62))
+        assert decode_scval(scval.to_timepoint(1_700_000_000)) == "1700000000"
+        assert decode_scval(scval.to_duration(3600)) == "3600"
+        assert decode_scval(scval.to_uint256((1 << 200) + 12345)) == str(
+            (1 << 200) + 12345
+        )
+        assert decode_scval(scval.to_int256(-(1 << 200) - 1)) == str(-(1 << 200) - 1)
+
+    def test_decode_scval_renders_map_entries_and_empty_map(self):
+        single = scval.to_map({scval.to_symbol("a"): scval.to_uint32(1)})
+        double = scval.to_map(
+            {
+                scval.to_symbol("a"): scval.to_uint32(1),
+                scval.to_symbol("k"): scval.to_bool(False),
+            }
+        )
+        empty = stellar_xdr.SCVal(
+            type=stellar_xdr.SCValType.SCV_MAP, map=stellar_xdr.SCMap([])
+        )
+
+        assert decode_scval(single) == "{a: 1}"
+        assert set(decode_scval(double).strip("{}").split(", ")) == {"a: 1", "k: false"}
+        assert decode_scval(empty) == "{}"
 
     def test_decode_scval_handles_unknown_and_error_cases(self):
         unknown_scval = stellar_xdr.SCVal(
