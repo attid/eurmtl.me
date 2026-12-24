@@ -16,9 +16,9 @@ from typing import Optional
 from loguru import logger
 from stellar_sdk import TransactionEnvelope
 
+from other.config_reader import config
 from other.web_tools import WebResponse, http_session_manager
 
-HORIZON_URL = "https://horizon.stellar.org"
 # Horizon обычно отвечает за секунду; 30 с — редкий потолок для тяжёлой
 # транзакции или перегруженного Horizon (10 с по умолчанию не хватило).
 SUBMIT_TIMEOUT_SECONDS = 30.0
@@ -144,12 +144,12 @@ async def _fetch_transaction(
 
 async def submit_transaction(
     envelope: TransactionEnvelope,
-    horizon_url: str = HORIZON_URL,
+    horizon_url: Optional[str] = None,
     timeouts: Optional[SubmitTimeouts] = None,
 ) -> TransactionSubmitResult:
     """Отправляет подписанную транзакцию и возвращает её состояние."""
     timeouts = timeouts or SubmitTimeouts()
-    horizon_url = horizon_url.rstrip("/")
+    horizon_url = (horizon_url or config.horizon_url).rstrip("/")
     tx_hash = envelope.hash_hex()
     xdr = envelope.to_xdr()
     url = f"{horizon_url}/transactions"

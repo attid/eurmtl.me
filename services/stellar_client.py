@@ -1,5 +1,6 @@
 import json
 from datetime import datetime
+from time import time
 from loguru import logger
 from quart import session, flash, current_app
 from stellar_sdk import (
@@ -54,7 +55,7 @@ async def check_publish_state(tx_hash: str) -> tuple[int, str]:
     try:
         response = await http_session_manager.get_web_request(
             "GET",
-            f"https://horizon.stellar.org/transactions/{tx_hash}",
+            f"{config.horizon_url}/transactions/{tx_hash}",
             return_type="json",
         )
         if response.status == 200:
@@ -167,7 +168,7 @@ async def get_pool_data(pool_id: str) -> dict:
     """Get current pool data from Horizon including price and reserves"""
     try:
         async with ServerAsync(
-            horizon_url="https://horizon.stellar.org", client=AiohttpClient()
+            horizon_url=config.horizon_url, client=AiohttpClient()
         ) as server:
             pool = await server.liquidity_pools().liquidity_pool(pool_id).call()
             reserves = pool["reserves"]
@@ -228,7 +229,7 @@ async def check_asset_fresh(asset, *, strict=True):
     try:
         response = await http_session_manager.get_web_request(
             "GET",
-            f"https://horizon.stellar.org/assets?asset_code={asset.code}&asset_issuer={asset.issuer}",
+            f"{config.horizon_url}/assets?asset_code={asset.code}&asset_issuer={asset.issuer}",
             return_type="json",
         )
         if strict and response.status != 200:
@@ -246,7 +247,7 @@ async def _fetch_account(account_id, *, strict=False):
     try:
         response = await http_session_manager.get_web_request(
             "GET",
-            "https://horizon.stellar.org/accounts/" + account_id,
+            f"{config.horizon_url}/accounts/{account_id}",
             return_type="json",
         )
         if response.status == 200:
@@ -323,7 +324,7 @@ async def get_offers(account_id):
     try:
         response = await http_session_manager.get_web_request(
             "GET",
-            f"https://horizon.stellar.org/accounts/{account_id}/offers",
+            f"{config.horizon_url}/accounts/{account_id}/offers",
             return_type="json",
         )
         if response.status == 200:
@@ -337,7 +338,7 @@ async def get_offers(account_id):
 async def get_fund_signers():
     response = await http_session_manager.get_web_request(
         "GET",
-        "https://horizon.stellar.org/accounts/" + main_fund_address,
+        f"{config.horizon_url}/accounts/{main_fund_address}",
         return_type="json",
     )
     if response.status == 200:
@@ -422,7 +423,7 @@ async def check_user_in_sign(tr_hash):
 
 async def stellar_copy_multi_sign(public_key_from, public_key_for):
     async with ServerAsync(
-        horizon_url="https://horizon.stellar.org", client=AiohttpClient()
+        horizon_url=config.horizon_url, client=AiohttpClient()
     ) as server:
         updated_signers = []
         call = await server.accounts().account_id(public_key_from).call()
@@ -471,9 +472,7 @@ async def stellar_copy_multi_sign(public_key_from, public_key_for):
 async def get_liquidity_pools_for_asset(asset):
     client = AiohttpClient(request_timeout=3 * 60)
 
-    async with ServerAsync(
-        horizon_url="https://horizon.stellar.org", client=client
-    ) as server:
+    async with ServerAsync(horizon_url=config.horizon_url, client=client) as server:
         pools = []
         pools_call_builder = server.liquidity_pools().for_reserves([asset]).limit(200)
 
@@ -505,7 +504,7 @@ async def pay_divs(
     require_trustline: bool = True,
 ):
     async with ServerAsync(
-        horizon_url="https://horizon.stellar.org", client=AiohttpClient()
+        horizon_url=config.horizon_url, client=AiohttpClient()
     ) as server:
         accounts = await server.accounts().for_asset(asset_hold).limit(200).call()
         holders = accounts["_embedded"]["records"]
@@ -576,7 +575,7 @@ async def pay_divs(
 
 async def stellar_manage_data(account_id, data_name, data_value):
     async with ServerAsync(
-        horizon_url="https://horizon.stellar.org", client=AiohttpClient()
+        horizon_url=config.horizon_url, client=AiohttpClient()
     ) as server:
         source_account = await server.load_account(account_id=account_id)
         if data_value == "":
@@ -724,7 +723,7 @@ async def extract_sources(xdr):
         try:
             response = await http_session_manager.get_web_request(
                 "GET",
-                f"https://horizon.stellar.org/accounts/{source_id}",
+                f"{config.horizon_url}/accounts/{source_id}",
                 return_type="json",
             )
             data = response.data
@@ -844,7 +843,7 @@ async def create_sep7_auth_transaction(domain: str, nonce: str, callback: str) -
     """Создает SEP-7 транзакцию для аутентификации с подменой адреса."""
     from stellar_sdk import Server
 
-    server = Server("https://horizon.stellar.org")
+    server = Server(horizon_url=config.horizon_url)
     source_account = server.load_account(account_id=main_fund_address)
 
     transaction = (
@@ -985,21 +984,31 @@ def _decode_asset_path(path_json: str) -> list[Asset]:
     return asset_path
 
 
-async def stellar_build_xdr(data):
-    from stellar_sdk import Server
+class ExpiredBuildXdrError(ValueError):
+    """The requested deadline passed while loading the source account."""
 
-    root_account = Server(horizon_url="https://horizon.stellar.org").load_account(
-        data["publicKey"]
-    )
+
+async def stellar_build_xdr(
+    data, *, fee_stroops: int = 10101, valid_until: int | None = None
+):
+    async with ServerAsync(
+        horizon_url=config.horizon_url, client=AiohttpClient()
+    ) as server:
+        root_account = await server.load_account(data["publicKey"])
     if "sequence" in data and int(data["sequence"]) > 0:
         root_account.sequence = int(data["sequence"]) - 1
 
     transaction = TransactionBuilder(
         source_account=root_account,
         network_passphrase=Network.PUBLIC_NETWORK_PASSPHRASE,
-        base_fee=10101,
+        base_fee=fee_stroops,
     )
-    transaction.set_timeout(60 * 60 * 24 * 7)
+    if valid_until is None:
+        transaction.set_timeout(60 * 60 * 24 * 7)
+    else:
+        if valid_until <= int(time()):
+            raise ExpiredBuildXdrError("valid_until must be in the future")
+        transaction.add_time_bounds(min_time=0, max_time=valid_until)
 
     def build_claim_predicate(
         predicate_type: str, predicate_value: str

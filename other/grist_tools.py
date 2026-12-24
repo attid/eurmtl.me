@@ -508,7 +508,7 @@ async def update_mtl_shareholders_balance():
 
         updates = []
         async with ServerAsync(
-            "https://horizon.stellar.org", client=AiohttpClient()
+            horizon_url=config.horizon_url, client=AiohttpClient()
         ) as server:
             for shareholder in shareholders:
                 stellar_address = shareholder.get("stellar")
@@ -625,8 +625,6 @@ org_signers_cache = AsyncTTLCache(
     ttl_seconds=300
 )  # Подписанты MAIN_ADDRESS организаций на 5 минут
 
-HORIZON_URL = "https://horizon.stellar.org"
-
 
 async def _org_main_address_signers(main_address: str) -> list[str]:
     """Публичные ключи подписантов счёта организации через Horizon.
@@ -638,7 +636,7 @@ async def _org_main_address_signers(main_address: str) -> list[str]:
     try:
         response = await http_session_manager.get_web_request(
             "GET",
-            f"{HORIZON_URL}/accounts/{main_address}",
+            f"{config.horizon_url}/accounts/{main_address}",
             return_type="json",
         )
     except Exception as e:

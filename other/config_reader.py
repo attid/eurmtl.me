@@ -60,6 +60,10 @@ class Settings(BaseSettings):
     crowdfunding_network_passphrase: str = (
         "Public Global Stellar Network ; September 2015"
     )
+    # Адрес Horizon. Значение по умолчанию — публичный mainnet; на проде этого
+    # параметра в ENV нет и не будет, любое изменение — только через код.
+    # Тесты переключают его на локальный эмулятор (tests/fixtures/horizon.py).
+    horizon_url: str = "https://horizon.stellar.org"
 
 
 config = Settings()

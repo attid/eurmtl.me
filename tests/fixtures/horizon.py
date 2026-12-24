@@ -14,6 +14,7 @@ from .constants import (
     HORIZON_PORT_RETRIES,
     TEST_FUNDED_ACCOUNT,
 )
+from other.config_reader import config
 
 
 def get_free_port(
@@ -94,6 +95,10 @@ class HorizonTestServerState:
 async def horizon_test_server(horizon_server_config):
     """
     Starts a local Horizon test server: real client code talks to it over 127.0.0.1.
+
+    На время теста `config.horizon_url` указывает на этот сервер: код, читающий
+    адрес Horizon из настройки, ходит сюда, а не в сеть. Меняется только адрес
+    запроса — клиент, SDK и разбор ответа настоящие.
 
     Usage:
         async def test_something(horizon_test_server):
@@ -198,6 +203,10 @@ async def horizon_test_server(horizon_server_config):
     )
     await site.start()
 
-    yield state
-
-    await runner.cleanup()
+    saved_horizon_url = config.horizon_url
+    config.horizon_url = horizon_server_config["url"]
+    try:
+        yield state
+    finally:
+        config.horizon_url = saved_horizon_url
+        await runner.cleanup()

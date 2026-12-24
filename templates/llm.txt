@@ -91,6 +91,12 @@ Top-level JSON fields:
   - memo_hash
 - memo: string, optional. Used with memo_type.
 - operations: array, required. Each item is one operation object.
+- fee_stroops: JSON integer, optional. Base fee per operation in stroops; the
+  transaction fee is fee_stroops × number of operations. Range 100..4294967295.
+  Default 10101. Booleans, floats and numeric strings are rejected.
+- valid_until: JSON integer, optional. Absolute Unix time (seconds) after which
+  the transaction becomes invalid - a point in time, not a duration; must be in
+  the future. Default: the transaction stays valid for 7 days after building.
 
 Top-level memo rules:
 - If memo_type == memo_text, memo is passed to add_text_memo().
@@ -116,6 +122,11 @@ Validation and error responses:
 - A liquidity pool Horizon does not know or returns no data for (withdraw/deposit
   with zero min amounts/prices, trustline) returns HTTP 400
   {"error": "Liquidity pool <id> not found or unavailable (Horizon returned no data)"}.
+- fee_stroops and valid_until are independent, apply to any operation type and
+  are not shown in the lab UI: they exist for agents calling this route directly.
+- Bad fee_stroops -> HTTP 400 {"error": "fee_stroops must be a JSON integer between 100 and 4294967295"}.
+- Bad valid_until -> HTTP 400 {"error": "valid_until must be a positive JSON integer Unix timestamp (uint64)"}
+  or {"error": "valid_until must be in the future"}.
 
 Supported operation types:
 

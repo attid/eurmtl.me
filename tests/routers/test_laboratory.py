@@ -2,7 +2,6 @@ import pytest
 from unittest.mock import AsyncMock, patch, MagicMock
 
 from stellar_sdk import (
-    Account,
     Keypair,
     LiquidityPoolWithdraw,
     Network,
@@ -1031,16 +1030,16 @@ async def test_lab_build_xdr_accepts_pay_divs_flag_variants(client, flag_payload
 
 
 @pytest.mark.asyncio
-async def test_lab_build_xdr_builds_real_pay_divs_xdr(client):
-    """Реальная сборка pay_divs: флаг и алиас доходят до сборщика как раньше."""
+async def test_lab_build_xdr_builds_real_pay_divs_xdr(client, horizon_test_server):
+    """Реальная сборка pay_divs: флаг и алиас доходят до сборщика как раньше.
+
+    Аккаунт грузится с локального эмулятора Horizon; держатели — заглушка.
+    """
     root_key = Keypair.random().public_key
     holder = Keypair.random().public_key
     pay_divs_mock = AsyncMock(return_value=[{"account": holder, "payment": 2.5}])
 
-    with (
-        patch("stellar_sdk.Server.load_account", return_value=Account(root_key, 1)),
-        patch("services.stellar_client.pay_divs", new=pay_divs_mock),
-    ):
+    with patch("services.stellar_client.pay_divs", new=pay_divs_mock):
         response = await client.post(
             "/lab/build_xdr",
             json={
@@ -1070,27 +1069,26 @@ async def test_lab_build_xdr_builds_real_pay_divs_xdr(client):
 
 
 @pytest.mark.asyncio
-async def test_lab_build_xdr_builds_real_payment_xdr(client):
-    """Реальная сборка (Horizon замокан): корректный payment даёт валидный XDR."""
+async def test_lab_build_xdr_builds_real_payment_xdr(client, horizon_test_server):
+    """Реальная сборка (Horizon — локальный эмулятор): payment даёт валидный XDR."""
     root_key = Keypair.random().public_key
     destination = Keypair.random().public_key
 
-    with patch("stellar_sdk.Server.load_account", return_value=Account(root_key, 1)):
-        response = await client.post(
-            "/lab/build_xdr",
-            json={
-                "publicKey": root_key,
-                "sequence": "42",
-                "operations": [
-                    {
-                        "type": "payment",
-                        "destination": destination,
-                        "asset": "XLM",
-                        "amount": "10.5",
-                    }
-                ],
-            },
-        )
+    response = await client.post(
+        "/lab/build_xdr",
+        json={
+            "publicKey": root_key,
+            "sequence": "42",
+            "operations": [
+                {
+                    "type": "payment",
+                    "destination": destination,
+                    "asset": "XLM",
+                    "amount": "10.5",
+                }
+            ],
+        },
+    )
 
     assert response.status_code == 200
     xdr = (await response.get_json())["xdr"]
@@ -1101,18 +1099,18 @@ async def test_lab_build_xdr_builds_real_payment_xdr(client):
     assert transaction.sequence == 42
     assert isinstance(transaction.operations[0], Payment)
     assert transaction.operations[0].amount == "10.5"
+    assert horizon_test_server.requests[-1]["account_id"] == root_key
 
 
 @pytest.mark.asyncio
-async def test_lab_build_xdr_builds_real_withdraw_xdr_with_comma_amount(client):
+async def test_lab_build_xdr_builds_real_withdraw_xdr_with_comma_amount(
+    client, horizon_test_server
+):
     """amount="1,5" корректен при ненулевых минимумах: float2str, без share_ratio."""
     root_key = Keypair.random().public_key
     pool_data_mock = AsyncMock()
 
-    with (
-        patch("stellar_sdk.Server.load_account", return_value=Account(root_key, 1)),
-        patch("services.stellar_client.get_pool_data", new=pool_data_mock),
-    ):
+    with patch("services.stellar_client.get_pool_data", new=pool_data_mock):
         response = await client.post(
             "/lab/build_xdr",
             json={
@@ -1142,33 +1140,32 @@ async def test_lab_build_xdr_builds_real_withdraw_xdr_with_comma_amount(client):
 
 
 @pytest.mark.asyncio
-async def test_lab_build_xdr_builds_real_swap_xdr(client):
+async def test_lab_build_xdr_builds_real_swap_xdr(client, horizon_test_server):
     """swap с asset_type в path.passes валидацию и реально собирается в XDR."""
     root_key = Keypair.random().public_key
     issuer = Keypair.random().public_key
 
-    with patch("stellar_sdk.Server.load_account", return_value=Account(root_key, 1)):
-        response = await client.post(
-            "/lab/build_xdr",
-            json={
-                "publicKey": root_key,
-                "sequence": "7",
-                "operations": [
-                    {
-                        "type": "swap",
-                        "selling": "XLM",
-                        "buying": f"USD-{issuer}",
-                        "amount": "1",
-                        "destination": "0.5",
-                        "path": (
-                            '[{"asset_type": "native"}, '
-                            '{"asset_type": "credit_alphanum4", '
-                            f'"asset_code": "EUR", "asset_issuer": "{issuer}"}}]'
-                        ),
-                    }
-                ],
-            },
-        )
+    response = await client.post(
+        "/lab/build_xdr",
+        json={
+            "publicKey": root_key,
+            "sequence": "7",
+            "operations": [
+                {
+                    "type": "swap",
+                    "selling": "XLM",
+                    "buying": f"USD-{issuer}",
+                    "amount": "1",
+                    "destination": "0.5",
+                    "path": (
+                        '[{"asset_type": "native"}, '
+                        '{"asset_type": "credit_alphanum4", '
+                        f'"asset_code": "EUR", "asset_issuer": "{issuer}"}}]'
+                    ),
+                }
+            ],
+        },
+    )
 
     assert response.status_code == 200
     xdr = (await response.get_json())["xdr"]
@@ -1179,6 +1176,54 @@ async def test_lab_build_xdr_builds_real_swap_xdr(client):
     assert isinstance(operation, PathPaymentStrictSend)
     assert [asset.code for asset in operation.path] == ["XLM", "EUR"]
     assert operation.dest_min == "0.5"
+
+
+FEE_STROOPS_ERROR = "fee_stroops must be a JSON integer between 100 and 4294967295"
+VALID_UNTIL_ERROR = (
+    "valid_until must be a positive JSON integer Unix timestamp (uint64)"
+)
+
+INVALID_BUILD_XDR_OPTIONS = [
+    pytest.param({"fee_stroops": True}, FEE_STROOPS_ERROR, id="fee-bool"),
+    pytest.param({"fee_stroops": 500.0}, FEE_STROOPS_ERROR, id="fee-float"),
+    pytest.param({"fee_stroops": "500"}, FEE_STROOPS_ERROR, id="fee-string"),
+    pytest.param({"fee_stroops": 99}, FEE_STROOPS_ERROR, id="fee-below-min"),
+    pytest.param({"fee_stroops": 2**32}, FEE_STROOPS_ERROR, id="fee-above-max"),
+    pytest.param({"valid_until": True}, VALID_UNTIL_ERROR, id="until-bool"),
+    pytest.param({"valid_until": 2000000000.0}, VALID_UNTIL_ERROR, id="until-float"),
+    pytest.param({"valid_until": "2000000000"}, VALID_UNTIL_ERROR, id="until-string"),
+    pytest.param({"valid_until": 0}, VALID_UNTIL_ERROR, id="until-zero"),
+    pytest.param({"valid_until": 2**64}, VALID_UNTIL_ERROR, id="until-above-max"),
+    pytest.param(
+        {"valid_until": 1}, "valid_until must be in the future", id="until-past"
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("options", "error"), INVALID_BUILD_XDR_OPTIONS)
+async def test_lab_build_xdr_rejects_invalid_fee_and_valid_until(
+    client, options, error
+):
+    """fee_stroops / valid_until проверяются на границе API до сборки: любое
+    невалидное значение даёт 400 с текстом, до обращения к Horizon."""
+    payload = {
+        "publicKey": ACCOUNT,
+        "sequence": "42",
+        "operations": [
+            {
+                "type": "payment",
+                "destination": OTHER_ACCOUNT,
+                "asset": "XLM",
+                "amount": "1",
+            }
+        ],
+        **options,
+    }
+    response = await client.post("/lab/build_xdr", json=payload)
+
+    assert response.status_code == 400
+    assert await response.get_json() == {"error": error}
 
 
 SWAP_STRICT_RECEIVE_OPERATION = {

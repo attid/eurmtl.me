@@ -4,6 +4,8 @@ from dateutil.parser import parse
 from quart import Blueprint, render_template
 from stellar_sdk import Server, Asset
 
+from other.config_reader import config
+
 blueprint = Blueprint("cup", __name__)
 
 
@@ -22,7 +24,7 @@ async def cmd_orderbook(asset1, asset2):
     orders = {"sellers": [], "buyers": []}
     need_round = 7
     try:
-        server = Server(horizon_url="https://horizon.stellar.org")
+        server = Server(horizon_url=config.horizon_url)
 
         sellers_offers = (
             server.offers().for_selling(asset1).for_buying(asset2).limit(200).call()
@@ -154,7 +156,7 @@ async def cmd_orderbook(asset1, asset2):
 async def cmd_trades(asset1, asset2):
     asset1, asset2 = decode_asset(asset1), decode_asset(asset2)
     try:
-        server = Server(horizon_url="https://horizon.stellar.org")
+        server = Server(horizon_url=config.horizon_url)
         trades_resp = (
             server.trades()
             .for_asset_pair(asset1, asset2)
@@ -212,7 +214,7 @@ async def cmd_chart(asset1, asset2):
     asset1, asset2 = decode_asset(asset1), decode_asset(asset2)
     orders = {"sellers": [], "buyers": []}
     try:
-        server = Server(horizon_url="https://horizon.stellar.org")
+        server = Server(horizon_url=config.horizon_url)
 
         sellers_offers = (
             server.offers().for_selling(asset1).for_buying(asset2).limit(200).call()
@@ -322,7 +324,7 @@ async def cmd_chart(asset1, asset2):
 
 
 def get_send_swap_cost(asset1, asset2, amount):
-    server = Server(horizon_url="https://horizon.stellar.org")
+    server = Server(horizon_url=config.horizon_url)
     swap_list = server.strict_send_paths(asset1, amount, [asset2]).limit(200).call()
     if swap_list["_embedded"]["records"]:
         return swap_list["_embedded"]["records"][0]["destination_amount"]
@@ -331,7 +333,7 @@ def get_send_swap_cost(asset1, asset2, amount):
 
 
 def get_receive_swap_cost(asset1, asset2, amount):
-    server = Server(horizon_url="https://horizon.stellar.org")
+    server = Server(horizon_url=config.horizon_url)
     swap_list = server.strict_receive_paths([asset1], asset2, amount).limit(200).call()
     if swap_list["_embedded"]["records"]:
         return swap_list["_embedded"]["records"][-1]["source_amount"]

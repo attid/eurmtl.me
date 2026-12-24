@@ -3,6 +3,7 @@ import json
 import math
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from time import time
 from loguru import logger
 
 from quart import Blueprint, request, render_template, jsonify, session, current_app
@@ -18,12 +19,14 @@ from services.xdr_parser import (
     decode_data_value,
 )
 from services.stellar_client import (
+    ExpiredBuildXdrError,
     PoolDataUnavailableError,
     get_pool_data,
     stellar_build_xdr,
     decode_asset,
     float2str,
 )
+from other.config_reader import config
 from other.web_tools import http_session_manager
 
 blueprint = Blueprint("lab", __name__)
@@ -72,7 +75,7 @@ async def cmd_mtl_accounts():
 async def cmd_sequence(account_id):
     try:
         response = await http_session_manager.get_web_request(
-            "GET", f"https://horizon.stellar.org/accounts/{account_id}"
+            "GET", f"{config.horizon_url}/accounts/{account_id}"
         )
         if response.status == 200:
             sequence = int(response.data["sequence"]) + 1
@@ -554,11 +557,36 @@ def validate_build_xdr_payload(data: dict) -> str | None:
     return None
 
 
+def _validate_build_xdr_options(options: dict) -> str | None:
+    """Проверяет опции POST /lab/build_xdr для агентов (fee_stroops, valid_until).
+
+    Возвращает текст ошибки для HTTP 400 либо None. Опции не выводятся на форму
+    лаборатории и доступны для любых операций.
+    """
+    if "fee_stroops" in options:
+        fee = options["fee_stroops"]
+        if type(fee) is not int or not 100 <= fee <= 2**32 - 1:
+            return "fee_stroops must be a JSON integer between 100 and 4294967295"
+    if "valid_until" in options:
+        deadline = options["valid_until"]
+        if type(deadline) is not int or not 1 <= deadline <= 2**64 - 1:
+            return "valid_until must be a positive JSON integer Unix timestamp (uint64)"
+        if deadline <= int(time()):
+            return "valid_until must be in the future"
+    return None
+
+
 @blueprint.route("/lab/build_xdr", methods=["POST"])
 async def cmd_build_xdr():
     data = await request.json
     if not isinstance(data, dict):
         return jsonify({"error": "Request body must be a JSON object"}), 400
+
+    options = {key: data[key] for key in ("fee_stroops", "valid_until") if key in data}
+    if options:
+        error = _validate_build_xdr_options(options)
+        if error:
+            return jsonify({"error": error}), 400
 
     memo_type = data.get("memo_type", "")
     if memo_type == "memo_hash":
@@ -571,8 +599,8 @@ async def cmd_build_xdr():
         return jsonify({"error": error}), 400
 
     try:
-        xdr = await stellar_build_xdr(data)
-    except PoolDataUnavailableError as e:
+        xdr = await stellar_build_xdr(data, **options)
+    except (PoolDataUnavailableError, ExpiredBuildXdrError) as e:
         return jsonify({"error": str(e)}), 400
     return jsonify({"xdr": xdr})
 
@@ -593,7 +621,7 @@ async def cmd_assets(account_id):
     result = {"XLM": "XLM"}
     try:
         account = (
-            Server(horizon_url="https://horizon.stellar.org")
+            Server(horizon_url=config.horizon_url)
             .accounts()
             .account_id(account_id)
             .call()
@@ -605,7 +633,7 @@ async def cmd_assets(account_id):
                 f"{asset_code}-{asset_issuer}"
             )
         assets = (
-            Server(horizon_url="https://horizon.stellar.org")
+            Server(horizon_url=config.horizon_url)
             .assets()
             .for_issuer(account_id)
             .call()
@@ -673,7 +701,7 @@ async def cmd_claimable_balances(account_id):
     try:
         response = await http_session_manager.get_web_request(
             "GET",
-            f"https://horizon.stellar.org/claimable_balances?claimant={account_id}&limit=200",
+            f"{config.horizon_url}/claimable_balances?claimant={account_id}&limit=200",
             return_type="json",
         )
 
@@ -742,7 +770,7 @@ async def cmd_data(account_id):
     result = {}
     try:
         account = (
-            Server(horizon_url="https://horizon.stellar.org")
+            Server(horizon_url=config.horizon_url)
             .accounts()
             .account_id(account_id)
             .call()
@@ -763,7 +791,7 @@ async def cmd_offers(account_id):
     result = {}
     try:
         account = (
-            Server(horizon_url="https://horizon.stellar.org")
+            Server(horizon_url=config.horizon_url)
             .offers()
             .for_account(account_id)
             .call()
@@ -796,7 +824,7 @@ def _lab_routes(records, amount_key: str):
 async def cmd_path(asset_from, asset_for, asset_sum):
     result = {}
     try:
-        query = Server(horizon_url="https://horizon.stellar.org").strict_send_paths(
+        query = Server(horizon_url=config.horizon_url).strict_send_paths(
             source_asset=decode_asset(asset_from),
             source_amount=float2str(asset_sum),
             destination=[decode_asset(asset_for)],
@@ -847,7 +875,7 @@ async def cmd_path_receive(asset_from, asset_for, asset_sum):
     """
     result = {}
     try:
-        query = Server(horizon_url="https://horizon.stellar.org").strict_receive_paths(
+        query = Server(horizon_url=config.horizon_url).strict_receive_paths(
             # stellar_sdk ждет список ассетов (или account id), а не
             # одиночный Asset: convert_assets_to_horizon_param() итерирует его.
             [decode_asset(asset_from)],
@@ -892,7 +920,7 @@ async def cmd_check_balance():
 
     try:
         account = (
-            Server(horizon_url="https://horizon.stellar.org")
+            Server(horizon_url=config.horizon_url)
             .accounts()
             .account_id(account_id)
             .call()
