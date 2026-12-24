@@ -66,7 +66,6 @@
 }
 .lab-choice i { font-size: 1.2rem; color: var(--tblr-primary, #206bc4); }
 #lab-categories .btn { padding: .4rem .7rem; }
-#operation-all .lab-choice[data-quick] { order: -1; color: var(--tblr-primary, #206bc4); border-color: rgba(32,107,196,.3); }
 #lab .lab-choice:hover { border-color: var(--tblr-primary, #206bc4); }
 #built-xdr { max-height: 10rem; overflow: auto; font-size: .82rem; overflow-wrap: anywhere; }
 #lab-result, #lab-import { scroll-margin: 1rem; }

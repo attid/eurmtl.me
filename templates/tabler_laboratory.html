@@ -2,7 +2,7 @@
 
 {% block page_title %}Laboratory{% endblock %}
 
-{% block head_scripts %}<link rel="stylesheet" href="/static/css/laboratory.css?20261213">{% endblock %}
+{% block head_scripts %}<link rel="stylesheet" href="/static/css/laboratory.css?20261223">{% endblock %}
 {% block analytics_head %}{% endblock %}
 {% block analytics_body %}
 <div aria-hidden="true"><img src="https://mc.yandex.ru/watch/95900394" referrerpolicy="no-referrer-when-downgrade" style="position:absolute; left:-9999px;" alt=""></div>
@@ -77,7 +77,7 @@
         <div id="operation-all">
             {% for group, icon, items in groups %}
             {% for key, name in items %}
-            <button class="btn lab-choice" {% if key in ("payment", "swap", "change_trust") %}data-quick{% endif %} value="{{ key }}" data-category="{{ group }}"><i class="ti ti-{{ icon }}"></i>{{ name }}</button>
+            <button class="btn lab-choice" value="{{ key }}" data-category="{{ group }}"><i class="ti ti-{{ icon }}"></i>{{ name }}</button>
             {% endfor %}
             {% endfor %}
         </div>
