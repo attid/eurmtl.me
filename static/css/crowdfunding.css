@@ -35,10 +35,11 @@
 #cf .cf-muted { color: var(--tblr-secondary, #66778d); }
 #cf .cf-empty { color: var(--tblr-secondary, #637791); }
 #cf .cf-address { overflow-wrap: anywhere; }
-#cf .cf-money { position: relative; flex: 1; min-width: 0; }
+#cf .cf-money { position: relative; flex: 1 1 9rem; min-width: 0; }
 #cf .cf-money input { padding-right: 5rem; }
 #cf .cf-money span { position: absolute; right: .75rem; top: .55rem; color: var(--tblr-secondary, #66778d); pointer-events: none; }
-#cf .cf-field { display: flex; gap: .5rem; }
+#cf .cf-field { display: flex; flex-wrap: wrap; gap: .5rem; }
+#cf .cf-field > .form-control { flex: 1 1 10rem; }
 #cf .cf-field > .btn { white-space: nowrap; }
 #cf .cf-explanation { margin-top: .6rem; }
 #cf .cf-sign { margin-top: 1rem; }
@@ -51,4 +52,8 @@
 @media (max-width: 620px) {
     #cf .cf-amount { font-size: 1.4rem; }
     #cf .cf-actions > .btn { flex-grow: 1; }
+    #cf .cf-field > .form-control { flex-basis: 100%; }
+    #cf .cf-field > .form-control ~ .btn { flex-grow: 1; }
+    #cf .cf-money:has(~ .btn ~ .btn) { flex-basis: 100%; }
+    #cf .cf-money ~ .btn { flex-grow: 1; }
 }

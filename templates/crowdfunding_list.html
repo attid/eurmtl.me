@@ -1,7 +1,7 @@
 {% extends 'tabler_base.html' %}
 
 {% block page_title %}Crowdfunding{% endblock %}
-{% block head_scripts %}{{ super() }}<link rel="stylesheet" href="/static/css/crowdfunding.css?20261223">{% endblock %}
+{% block head_scripts %}{{ super() }}<link rel="stylesheet" href="/static/css/crowdfunding.css?20261224">{% endblock %}
 
 {% block content %}
 <section id="cf" data-context='{{ {"prefillUser": prefill_user, "detectedAddress": detected_user_address, "limits": terms.limits if terms else {}} | tojson }}'>
