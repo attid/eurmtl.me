@@ -249,8 +249,14 @@ body[data-bs-theme=dark] .lab-collapsed .lab-number { background: rgba(158, 193,
 
 /* 6. Выделение текста мышью: Tabler красит его цветом кнопки на 16 %, на графите
    это почти не видно; в тёмной теме — светло-голубой акцент с тёмным текстом
-   (решение владельца 2026-12-17). */
-body[data-bs-theme=dark] ::-moz-selection,
+   (решение владельца 2026-12-17). Два отдельных правила: Chrome выбрасывает
+   всё правило целиком, если в списке селекторов есть неизвестный ему
+   ::-moz-selection (фикс 2026-12-27). */
+body[data-bs-theme=dark] ::-moz-selection {
+  background-color: #9ec1ff;
+  color: #111214;
+}
+
 body[data-bs-theme=dark] ::selection {
   background-color: #9ec1ff;
   color: #111214;
