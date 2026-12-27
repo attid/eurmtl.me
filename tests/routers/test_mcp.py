@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import pytest_asyncio
 
-from routers.token import create_token
+from routers.token import create_token, hash_token, revoke_token
 
 SECRETARY = {"id": 1837984392, "username": "itolstov"}
 PLAIN = {"id": 1863399780, "username": "attid"}
@@ -135,6 +135,15 @@ async def plain_token(db_pool):
         return await create_token(session, PLAIN["id"], "attid", "d2")
 
 
+@pytest_asyncio.fixture
+async def pfm_token(db_pool):
+    """Токен того же секретаря, привязанный к одной орге (решение 2026-12-27)."""
+    async with db_pool() as session:
+        return await create_token(
+            session, SECRETARY["id"], "itolstov", "d2", label="bot-pfm", orgs="PFM"
+        )
+
+
 def _secretary_mocks(**tables):
     """Секретарь PFM (по счёту MAIN_ADDRESS) + таблицы (по умолчанию — сид модуля)."""
 
@@ -260,6 +269,115 @@ async def test_mcp_foreign_org_rejected(client, plain_token):
     data = await response.get_json()
     assert data["result"]["isError"] is True
     assert "недоступна" in data["result"]["content"][0]["text"]
+
+
+GORA_QUESTION = {
+    "id": 3,
+    "NUMBER": 1,
+    "TITLE": "Вопрос GORA",
+    "READING": 1,
+    "ORG": "GORA",
+}
+GORA_DATA = {
+    "id": 13,
+    "QUESTION_ID": 3,
+    "READING": 1,
+    "UUID": "gora-uuid-0003",
+    "BODY": "<p>текст</p>",
+    "EXTRA": "",
+    "STATUS": "❗️ #active",
+    "CREATED_BY": "@itolstov",
+    "CREATED_AT": "2026-11-03T10:00:00",
+}
+
+
+async def _call_tool(client, token, name, arguments):
+    """(is_error, text): текст ошибки либо JSON результата tool."""
+    response = await client.post(
+        "/mcp",
+        json=_rpc("tools/call", {"name": name, "arguments": arguments}),
+        headers=_auth(token),
+    )
+    data = await response.get_json()
+    result = data["result"]
+    return bool(result.get("isError")), result["content"][0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_mcp_token_bound_to_org_lists_only_it(client, secretary_token, pfm_token):
+    """Привязка сужает видимость: d2_list_orgs показывает только оргу токена;
+    непривязанный токен того же человека — все видимые ему орги."""
+    from other import orgs_config
+
+    all_visible = {o.name for o in orgs_config.ORGS if o.main_address}
+    for token, expected in ((secretary_token, all_visible), (pfm_token, {"PFM"})):
+        signer, secretary, mcp_secretary, tables = _secretary_mocks()
+        with contextlib.ExitStack() as stack:
+            for m in (signer, secretary, mcp_secretary, *tables):
+                stack.enter_context(m)
+            response = await client.post(
+                "/mcp",
+                json=_rpc("tools/call", {"name": "d2_list_orgs", "arguments": {}}),
+                headers=_auth(token),
+            )
+        data = await response.get_json()
+        result = json.loads(data["result"]["content"][0]["text"])
+        assert {o["name"] for o in result["orgs"]} == expected
+
+
+@pytest.mark.asyncio
+async def test_mcp_token_bound_to_org_rejects_other_org(client, pfm_token):
+    """Токен с привязкой к PFM: другую оргу не видит ни списком, ни черновиком,
+    ни предпросмотром — «недоступна», как чужая; ничего не пишется. Своя орга
+    работает."""
+    signer, secretary, mcp_secretary, tables = _secretary_mocks()
+    load_patch, post_patch, patch_data_patch = tables
+    with signer, secretary, mcp_secretary, load_patch, post_patch as post_mock:
+        for name, arguments in (
+            ("d2_list_questions", {"org": "GORA"}),
+            ("d2_create_draft", {"org": "GORA", "title": "x", "body": "<p>x</p>"}),
+            ("d2_preview", {"org": "GORA", "body": "<p>x</p>"}),
+        ):
+            is_error, text = await _call_tool(client, pfm_token, name, arguments)
+            assert is_error and "недоступна" in text, (name, text)
+        assert post_mock.call_args_list == []
+        is_error, text = await _call_tool(
+            client, pfm_token, "d2_list_questions", {"org": "PFM"}
+        )
+    assert not is_error and json.loads(text)["org"] == "PFM"
+
+
+@pytest.mark.asyncio
+async def test_mcp_token_bound_to_org_hides_foreign_uuid(
+    client, secretary_token, pfm_token
+):
+    """Чтение орги вне привязки по uuid — «не найдено» (существование не
+    палится, как у чужих вопросов), правка — тоже; непривязанный токен того же
+    человека его видит."""
+    questions = QUESTIONS + [GORA_QUESTION]
+    question_data = QUESTION_DATA + [GORA_DATA]
+    for token, hidden in ((pfm_token, True), (secretary_token, False)):
+        signer, secretary, mcp_secretary, tables = _secretary_mocks(
+            questions=questions, question_data=question_data
+        )
+        with contextlib.ExitStack() as stack:
+            for m in (signer, secretary, mcp_secretary, *tables):
+                stack.enter_context(m)
+            is_error, text = await _call_tool(
+                client, token, "d2_get_question", {"uuid": GORA_DATA["UUID"]}
+            )
+            assert is_error is hidden, text
+            if hidden:
+                assert "не найдено" in text
+                is_error, text = await _call_tool(
+                    client,
+                    token,
+                    "d2_update_draft",
+                    {"uuid": GORA_DATA["UUID"], "body": "<p>x</p>"},
+                )
+                assert is_error and "не найдено" in text
+            else:
+                assert json.loads(text)["org"] == "GORA"
 
 
 @pytest.mark.asyncio
@@ -978,7 +1096,8 @@ async def test_mcp_empty_body_parse_error(client, secretary_token):
 async def test_mcp_revoked_token_rejected(client, db_pool):
     async with db_pool() as session:
         raw = await create_token(session, SECRETARY["id"], "itolstov", "d2")
-        await create_token(session, SECRETARY["id"], "itolstov", "d2")  # ревок первого
+        await revoke_token(session, SECRETARY["id"], hash_token(raw))  # отзыв по одному
+        await session.commit()
 
     signer, secretary, mcp_secretary, tables = _secretary_mocks()
     with contextlib.ExitStack() as stack:

@@ -110,6 +110,9 @@ class ApiToken(Base):
     tg_id = Column("tg_id", BigInteger(), nullable=False, index=True)
     username = Column("username", String(64), nullable=False)
     scope = Column("scope", String(255), nullable=False, default="d2")
+    label = Column("label", String(64), nullable=True)  # метка для списка и лога
+    # Привязка к оргам (CSV имён); пусто = все видимые владельцу.
+    orgs = Column("orgs", String(255), nullable=True)
     created_at = Column(
         "created_at",
         DateTime(),

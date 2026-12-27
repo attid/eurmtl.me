@@ -161,6 +161,22 @@ async def _d2_edit_allowed(org: str) -> bool:
     return org in await user_org_names(user_telegram_id)
 
 
+async def _identity_orgs(tg_id: int) -> set:
+    """Орги, видимые человеку по tg_id: подписант MAIN_ADDRESS или секретарь.
+    Тот же предикат, что _d2_edit_allowed (там — по сессии); нужен там, где
+    сессии нет: видимость токена в MCP и список орг на /token."""
+    from other import orgs_config
+    from other.grist_tools import user_org_names
+
+    visible = set(await user_org_names(tg_id))
+    for org in orgs_config.ORGS:
+        if org.name in visible or not org.main_address:
+            continue
+        if tg_id in await _org_secretary_addresses(org.name):
+            visible.add(org.name)
+    return visible
+
+
 async def _session_user_telegram_id() -> int | None:
     """Telegram_id текущего пользователя из сессии (userdata.id)."""
     userdata = session.get("userdata")

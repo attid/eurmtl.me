@@ -16,7 +16,7 @@ from sqlalchemy.sql.ddl import CreateColumn, CreateIndex
 from sqlalchemy_firebird_async.firebird_driver import AsyncFirebirdDialect
 
 from db.schema import PATCHES, ensure_schema
-from db.sql_models import Transactions
+from db.sql_models import ApiToken, Transactions
 
 
 async def _drop_d2_uuid(engine: AsyncEngine):
@@ -60,7 +60,7 @@ async def test_patch_adds_column_and_index_then_reports_applied_earlier(async_en
         await ensure_schema(async_engine)
         columns, indexes = await _schema(async_engine)
         assert columns.count("d2_uuid") == 1 and "ix_t_transactions_d2_uuid" in indexes
-        assert "t_transactions.d2_uuid: применена ранее" in messages[-1]
+        assert any("t_transactions.d2_uuid: применена ранее" in m for m in messages)
     finally:
         logger.remove(handler)
 
@@ -83,6 +83,42 @@ async def test_failed_patch_does_not_block_later_ones(async_engine):
     assert "t_transactions.d2_uuid: применена (column, index)" in messages[-1]
 
 
+async def _drop_api_token_columns(engine: AsyncEngine):
+    async with engine.begin() as conn:
+        for name in ("label", "orgs"):
+            await conn.execute(text(f"ALTER TABLE t_api_tokens DROP COLUMN {name}"))
+
+
+async def _token_columns(engine: AsyncEngine) -> list[str]:
+    async with engine.connect() as conn:
+        return await conn.run_sync(
+            lambda c: [col["name"] for col in inspect(c).get_columns("t_api_tokens")]
+        )
+
+
+@pytest.mark.asyncio
+async def test_patch_adds_api_token_columns_then_reports_applied_earlier(async_engine):
+    """Старая таблица без label/orgs (существующий токен = все орги, как раньше)
+    получает колонки при старте; повторный старт — «применена ранее»."""
+    await _drop_api_token_columns(async_engine)
+    messages, handler = _logged()
+    try:
+        await ensure_schema(async_engine)
+        columns = await _token_columns(async_engine)
+        assert columns.count("label") == 1 and columns.count("orgs") == 1
+        assert (
+            f"Schema {PATCHES[-1][0]} t_api_tokens.label, orgs: применена (label, orgs)"
+            in messages
+        )
+
+        messages.clear()
+        await ensure_schema(async_engine)
+        assert (await _token_columns(async_engine)).count("label") == 1
+        assert "t_api_tokens.label, orgs: применена ранее" in messages[-1]
+    finally:
+        logger.remove(handler)
+
+
 def test_ddl_compiles_for_firebird():
     table = Transactions.__table__
     index = next(i for i in table.indexes if i.name == "ix_t_transactions_d2_uuid")
@@ -94,3 +130,12 @@ def test_ddl_compiles_for_firebird():
     assert str(CreateColumn(table.c.d2_uuid).compile(dialect=sqlite_dialect())) == (
         "d2_uuid VARCHAR(32)"
     )
+
+
+def test_api_token_columns_ddl_compiles_for_firebird():
+    table = ApiToken.__table__
+    for name, length in (("label", 64), ("orgs", 255)):
+        column = str(
+            CreateColumn(table.c[name]).compile(dialect=AsyncFirebirdDialect())
+        )
+        assert column == f"{name} VARCHAR({length})"

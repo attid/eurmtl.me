@@ -18,7 +18,7 @@ from other.grist_tools import MTLGrist, grist_manager
 from routers import mcp
 from routers.decision import _d2_invalidate_cache
 from routers.mcp import MCP_PUBLISH_PER_DAY, DailyCounter
-from routers.token import create_token
+from routers.token import create_token, hash_token
 
 SECRETARY_ID = 1837984392
 GORA_SIGNER_ID = 24680
@@ -226,9 +226,13 @@ async def test_publish_foreign_and_missing_hidden(
 
 
 @pytest.mark.asyncio
-async def test_publish_limit_per_day(client, d2_stand, signer_token):
-    """Лимит публикаций — на владельца токена, в сутки; исчерпан — ошибка,
-    черновик остаётся черновиком, пост не отправляется."""
+async def test_publish_limit_per_day(
+    client, d2_stand, db_pool, signer_token, secretary_token
+):
+    """Лимит публикаций — на токен, в сутки; исчерпан — ошибка, черновик
+    остаётся черновиком, пост не отправляется. Второй токен того же владельца
+    — свой счётчик (решение 2026-12-27: агенты одного человека друг друга не
+    блокируют)."""
     uuids = []
     for n in range(MCP_PUBLISH_PER_DAY + 1):
         uuid = str(n + 1) * 32
@@ -245,40 +249,53 @@ async def test_publish_limit_per_day(client, d2_stand, signer_token):
     assert is_error and "лимит публикаций исчерпан" in text
     assert not _row(d2_stand, uuids[-1]).get("TELEGRAM_LINK")
     assert _methods(d2_stand) == ["sendRichMessage"] * MCP_PUBLISH_PER_DAY
-    # Другой владелец — свой счётчик.
-    assert mcp.mcp_counters.used(GORA_SIGNER_ID, "publish") == MCP_PUBLISH_PER_DAY
-    assert mcp.mcp_counters.used(SECRETARY_ID, "publish") == 0
+
+    async with db_pool() as session:
+        second = await create_token(
+            session, GORA_SIGNER_ID, "goramember", "d2", label="bot-2"
+        )
+    is_error, payload = await _call(client, second, "d2_publish", {"uuid": uuids[-1]})
+    assert not is_error, payload
+    assert _methods(d2_stand) == ["sendRichMessage"] * (MCP_PUBLISH_PER_DAY + 1)
+    # Счётчики — на токен: у второго свой, у другого владельца — нетронут.
+    assert (
+        mcp.mcp_counters.used(hash_token(signer_token), "publish")
+        == MCP_PUBLISH_PER_DAY
+    )
+    assert mcp.mcp_counters.used(hash_token(second), "publish") == 1
+    assert mcp.mcp_counters.used(hash_token(secretary_token), "publish") == 0
 
 
 def test_daily_counter_take_undo_and_utc_day():
     """Слот занимается до сетевых вызовов (take), возвращается при сбое (undo);
-    сутки по UTC независимо от смещения переданного времени; вчерашнее не копится."""
+    сутки по UTC независимо от смещения переданного времени; вчерашнее не копится.
+    Ключ — hash токена."""
     counter = DailyCounter()
     day1 = datetime(2026, 12, 1, 23, 59, tzinfo=timezone.utc)
-    assert counter.take(1, "publish", 2, now=day1)
-    assert counter.take(1, "publish", 2, now=day1)
-    assert not counter.take(1, "publish", 2, now=day1)  # лимит исчерпан
-    assert counter.take(2, "publish", 2, now=day1)  # другой владелец
-    assert counter.take(1, "edit_published", 2, now=day1)  # другой ключ
-    counter.undo(1, "publish", now=day1)  # публикация не состоялась
-    assert counter.used(1, "publish", now=day1) == 1
+    assert counter.take("a", "publish", 2, now=day1)
+    assert counter.take("a", "publish", 2, now=day1)
+    assert not counter.take("a", "publish", 2, now=day1)  # лимит исчерпан
+    assert counter.take("b", "publish", 2, now=day1)  # другой токен
+    assert counter.take("a", "edit_published", 2, now=day1)  # другой ключ
+    counter.undo("a", "publish", now=day1)  # публикация не состоялась
+    assert counter.used("a", "publish", now=day1) == 1
     assert (
-        counter.used(1, "publish", now=day1 + timedelta(minutes=1)) == 0
+        counter.used("a", "publish", now=day1 + timedelta(minutes=1)) == 0
     )  # новые сутки
     # 01:59 +04:00 — это ещё 21:59 UTC предыдущих суток.
     assert (
         counter.used(
-            1,
+            "a",
             "publish",
             now=datetime(2026, 12, 2, 1, 59, tzinfo=timezone(timedelta(hours=4))),
         )
         == 1
     )
-    counter.undo(1, "publish", now=day1)  # ниже нуля не уходит
-    counter.undo(1, "publish", now=day1)
-    assert counter.used(1, "publish", now=day1) == 0
-    counter.take(1, "publish", 2, now=day1 + timedelta(minutes=1))
-    assert counter._counts == {(1, "publish", "2026-12-02"): 1}
+    counter.undo("a", "publish", now=day1)  # ниже нуля не уходит
+    counter.undo("a", "publish", now=day1)
+    assert counter.used("a", "publish", now=day1) == 0
+    counter.take("a", "publish", 2, now=day1 + timedelta(minutes=1))
+    assert counter._counts == {("a", "publish", "2026-12-02"): 1}
 
 
 # ------------------------------------------------------ Правка в окне
@@ -774,12 +791,12 @@ async def test_update_limit_not_spent_on_rejected_calls(client, d2_stand, signer
     )
     assert not is_error and payload == {"uuid": uuid, "updated": []}
     assert _snapshot(d2_stand) == before
-    assert mcp.mcp_counters.used(GORA_SIGNER_ID, "edit_published") == 0
+    assert mcp.mcp_counters.used(hash_token(signer_token), "edit_published") == 0
     is_error, payload = await _call(
         client, signer_token, "d2_update_draft", {"uuid": uuid, "body": "<p>ok</p>"}
     )
     assert not is_error and payload["telegram_updated"] is True
-    assert mcp.mcp_counters.used(GORA_SIGNER_ID, "edit_published") == 1
+    assert mcp.mcp_counters.used(hash_token(signer_token), "edit_published") == 1
 
 
 @pytest.mark.asyncio

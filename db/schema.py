@@ -21,7 +21,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.sql.ddl import CreateColumn, CreateIndex
 
-from db.sql_models import Base, Transactions
+from db.sql_models import ApiToken, Base, Transactions
 
 # Возвращает список применённых выражений; пусто — всё уже было применено.
 Patch = Callable[[AsyncEngine], Awaitable[list[str]]]
@@ -50,9 +50,28 @@ async def add_d2_uuid(engine: AsyncEngine) -> list[str]:
     return done
 
 
+async def add_api_token_columns(engine: AsyncEngine) -> list[str]:
+    """t_api_tokens.label, orgs — несколько токенов на человека, привязка к орге.
+    Существующие строки получают NULL = «все орги», полный доступ как раньше."""
+    table = ApiToken.__table__
+    done: list[str] = []
+    async with engine.begin() as conn:
+        columns = await conn.run_sync(
+            lambda c: [c["name"] for c in inspect(c).get_columns(table.name)]
+        )
+        for name in ("label", "orgs"):
+            if name in columns:
+                continue
+            column = str(CreateColumn(table.c[name]).compile(dialect=conn.dialect))
+            await conn.execute(text(f"ALTER TABLE {table.name} ADD {column}"))
+            done.append(name)
+    return done
+
+
 # (дата добавления, название, правка) — новые в конец списка.
 PATCHES: list[tuple[date, str, Patch]] = [
     (date(2026, 12, 13), "t_transactions.d2_uuid", add_d2_uuid),
+    (date(2026, 12, 27), "t_api_tokens.label, orgs", add_api_token_columns),
 ]
 
 

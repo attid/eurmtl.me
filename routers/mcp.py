@@ -2,7 +2,8 @@
 
 Stateless: один POST = один вызов (initialize / tools/list / tools/call),
 ответ — обычный JSON. Auth — Bearer-токен из t_api_tokens (см. routers/token.py).
-Идентичность берётся из токена, права — те же функции, что у веба d2.
+Идентичность берётся из токена, права — те же функции, что у веба d2;
+орги — видимость владельца ∩ привязка токена (пустая = все видимые).
 """
 
 import json
@@ -14,7 +15,7 @@ from quart import Blueprint, Response, jsonify, request
 
 from other.grist_tools import DEFAULT_ORG_NAME
 from routers.decision import statuses
-from routers.token import authenticate_bearer, scope_allows
+from routers.token import authenticate_bearer, parse_orgs, scope_allows
 from services.d2_readings import (
     AUTO_STATUS_TO,
     EDIT_WINDOW,
@@ -82,13 +83,14 @@ MCP_EDIT_PUBLISHED_PER_DAY = 10  # правок опубликованного �
 
 
 class DailyCounter:
-    """Суточный счётчик на владельца токена. В памяти процесса, при ребуте
+    """Суточный счётчик на токен. В памяти процесса, при ребуте
     сбрасывается (решение владельца 2026-12-01: ребут раз в месяц, лимит —
-    защита от спама, а не бизнес-правило); сутки по UTC. now — параметр
-    для тестов (смена суток без моков)."""
+    защита от спама, а не бизнес-правило; 2026-12-27: счётчик на токен, а не
+    на владельца — агенты одного человека друг друга не блокируют); сутки
+    по UTC. now — параметр для тестов (смена суток без моков)."""
 
     def __init__(self) -> None:
-        self._counts: dict[tuple[int, str, str], int] = {}
+        self._counts: dict[tuple[str, str, str], int] = {}
 
     @staticmethod
     def _day(now: datetime | None) -> str:
@@ -99,26 +101,26 @@ class DailyCounter:
         )
         return current.date().isoformat()
 
-    def used(self, tg_id: int, key: str, now: datetime | None = None) -> int:
-        return self._counts.get((tg_id, key, self._day(now)), 0)
+    def used(self, token_hash: str, key: str, now: datetime | None = None) -> int:
+        return self._counts.get((token_hash, key, self._day(now)), 0)
 
     def take(
-        self, tg_id: int, key: str, limit: int, now: datetime | None = None
+        self, token_hash: str, key: str, limit: int, now: datetime | None = None
     ) -> bool:
         """Занять слот, если лимит не исчерпан. Проверка и запись — без await
         между ними: параллельные вызовы одного токена не обходят лимит."""
         day = self._day(now)
         for stale in [k for k in self._counts if k[2] != day]:
             del self._counts[stale]  # вчерашние не копятся
-        counter = (tg_id, key, day)
+        counter = (token_hash, key, day)
         if self._counts.get(counter, 0) >= limit:
             return False
         self._counts[counter] = self._counts.get(counter, 0) + 1
         return True
 
-    def undo(self, tg_id: int, key: str, now: datetime | None = None) -> None:
+    def undo(self, token_hash: str, key: str, now: datetime | None = None) -> None:
         """Вернуть слот, когда операция не состоялась (Telegram не принял)."""
-        counter = (tg_id, key, self._day(now))
+        counter = (token_hash, key, self._day(now))
         self._counts[counter] = max(0, self._counts.get(counter, 0) - 1)
 
 
@@ -128,31 +130,16 @@ mcp_counters = DailyCounter()
 # ------------------------------------------------------- Права (как в вебе)
 
 
-async def _identity_orgs(tg_id: int) -> set:
-    """Орги, видимые носителю токена: подписант MAIN_ADDRESS или секретарь."""
-    from other import orgs_config
-    from other.grist_tools import user_org_names
-    from routers.decision import _org_secretary_addresses
+async def _allowed_orgs(tg_id: int, token_orgs: str | None) -> set:
+    """Орги этого токена: видимые владельцу (decision._identity_orgs —
+    секретарь орги или подписант MAIN_ADDRESS) ∩ привязка токена; пустая
+    привязка — все видимые. Считается один раз на tools/call, дальше в tools —
+    `org in allowed_orgs` без обращений к Grist."""
+    from routers.decision import _identity_orgs
 
-    visible = set(await user_org_names(tg_id))
-    for org in orgs_config.ORGS:
-        if org.name in visible or not org.main_address:
-            continue
-        if tg_id in await _org_secretary_addresses(org.name):
-            visible.add(org.name)
-    return visible
-
-
-async def _d2_edit_allowed(tg_id: int, org: str) -> bool:
-    """Точечная проверка (decision.py:134-146): секретарь орги или подписант."""
-    if not org:
-        return False
-    from other.grist_tools import user_org_names
-    from routers.decision import _org_secretary_addresses
-
-    if tg_id in await _org_secretary_addresses(org):
-        return True
-    return org in set(await user_org_names(tg_id))
+    visible = await _identity_orgs(tg_id)
+    wanted = parse_orgs(token_orgs)
+    return visible & wanted if wanted else visible
 
 
 # --------------------------------------------------------- Хештеги поста
@@ -192,14 +179,15 @@ def _tags_arg(args: dict) -> list[str] | None:
 # ----------------------------------------------------------------- Tools
 
 
-async def tool_d2_list_orgs(args: dict, tg_id: int, username: str) -> dict:
+async def tool_d2_list_orgs(
+    args: dict, tg_id: int, username: str, allowed_orgs: set, token_hash: str
+) -> dict:
     from other import orgs_config
     from routers.decision import _org_tag_hints
 
-    visible = await _identity_orgs(tg_id)
     orgs = []
     for org in orgs_config.ORGS:
-        if org.name not in visible:
+        if org.name not in allowed_orgs:
             continue
         # Теги вопросов орги — тот же список, что подсказки поля в вебе:
         # агент видит существующие теги и не плодит новые.
@@ -213,9 +201,11 @@ async def tool_d2_list_orgs(args: dict, tg_id: int, username: str) -> dict:
     return {"orgs": orgs}
 
 
-async def tool_d2_list_questions(args: dict, tg_id: int, username: str) -> dict:
+async def tool_d2_list_questions(
+    args: dict, tg_id: int, username: str, allowed_orgs: set, token_hash: str
+) -> dict:
     org = str(args.get("org") or "")
-    if not await _d2_edit_allowed(tg_id, org):
+    if org not in allowed_orgs:
         raise ToolError(f"org '{org}' недоступна")
     from routers.decision import _readings_int, tags_from_cell
 
@@ -347,13 +337,15 @@ def _int_arg(args: dict, name: str, default: int | None = None) -> int | None:
         raise ToolError(f"'{name}' должен быть целым числом, получено: {raw!r}")
 
 
-async def tool_d2_get_question(args: dict, tg_id: int, username: str) -> dict:
+async def tool_d2_get_question(
+    args: dict, tg_id: int, username: str, allowed_orgs: set, token_hash: str
+) -> dict:
     uuid_ = str(args.get("uuid") or "").strip()
     if not uuid_:
         raise ToolError("поле 'uuid' обязательно")
     row, question, question_data = await _find_reading(uuid_)
     org = _question_org(question)
-    if not await _d2_edit_allowed(tg_id, org):
+    if org not in allowed_orgs:
         # Существование чужого вопроса не палим (как decision.py:565): текст
         # тот же, что у «нет такого uuid».
         raise ToolError(f"чтение с uuid '{uuid_}' не найдено")
@@ -409,17 +401,21 @@ async def tool_d2_get_question(args: dict, tg_id: int, username: str) -> dict:
     }
 
 
-async def tool_d2_create_draft(args: dict, tg_id: int, username: str) -> dict:
+async def tool_d2_create_draft(
+    args: dict, tg_id: int, username: str, allowed_orgs: set, token_hash: str
+) -> dict:
     parent_uuid = str(args.get("parent_uuid") or "").strip()
     if parent_uuid:
-        return await _create_next_reading_draft(args, tg_id, username, parent_uuid)
+        return await _create_next_reading_draft(
+            args, tg_id, username, allowed_orgs, parent_uuid
+        )
 
     org = str(args.get("org") or "")
     title = str(args.get("title") or "").strip()
     body = str(args.get("body") or "")
     if not title:
         raise ToolError("поле 'title' обязательно")
-    if not await _d2_edit_allowed(tg_id, org):
+    if org not in allowed_orgs:
         raise ToolError(f"org '{org}' недоступна")
 
     number = _int_arg(args, "number")
@@ -455,7 +451,7 @@ async def tool_d2_create_draft(args: dict, tg_id: int, username: str) -> dict:
 
 
 async def _create_next_reading_draft(
-    args: dict, tg_id: int, username: str, parent_uuid: str
+    args: dict, tg_id: int, username: str, allowed_orgs: set, parent_uuid: str
 ) -> dict:
     """Черновик следующего чтения того же вопроса (перенос без публикации):
     d2_create_draft с parent_uuid — uuid текущего чтения. Вопрос тот же
@@ -469,10 +465,7 @@ async def _create_next_reading_draft(
         )
     row, question, question_data = await _find_reading(parent_uuid)
     org = _question_org(question)
-    if (
-        not await _d2_edit_allowed(tg_id, org)
-        or not can_open_next_mcp(row, username)[0]
-    ):
+    if org not in allowed_orgs or not can_open_next_mcp(row, username)[0]:
         # Существование чужого вопроса не палим (как decision.py:565).
         raise ToolError(f"чтение с uuid '{parent_uuid}' не найдено")
     body = str(args.get("body") or "")
@@ -525,7 +518,9 @@ async def _create_next_reading_draft(
     }
 
 
-async def tool_d2_publish(args: dict, tg_id: int, username: str) -> dict:
+async def tool_d2_publish(
+    args: dict, tg_id: int, username: str, allowed_orgs: set, token_hash: str
+) -> dict:
     """Опубликовать свой черновик: новый вопрос → пост; следующее чтение →
     пост + прошлое чтение в ☑️ #next со ссылкой. Републикация удалённого
     поста — не здесь (секретарь, через веб)."""
@@ -537,7 +532,7 @@ async def tool_d2_publish(args: dict, tg_id: int, username: str) -> dict:
     row, question, question_data = await _find_reading(uuid_)
     org = _question_org(question)
     reason = _publish_blocker(row, question, question_data, username)
-    if not await _d2_edit_allowed(tg_id, org) or reason == "not_owner":
+    if org not in allowed_orgs or reason == "not_owner":
         # Существование чужого вопроса не палим (как decision.py:565).
         raise ToolError(f"чтение с uuid '{uuid_}' не найдено")
     if reason == "already_published":
@@ -552,7 +547,7 @@ async def tool_d2_publish(args: dict, tg_id: int, username: str) -> dict:
         )
     # Слот лимита занимает ДО сетевых вызовов (параллельные вызовы одного
     # токена не обходят лимит) и возвращается, если публикация не состоялась.
-    if not mcp_counters.take(tg_id, "publish", MCP_PUBLISH_PER_DAY):
+    if not mcp_counters.take(token_hash, "publish", MCP_PUBLISH_PER_DAY):
         raise ToolError(
             f"лимит публикаций исчерпан ({MCP_PUBLISH_PER_DAY} в сутки); "
             f"продолжите завтра или через веб"
@@ -563,12 +558,12 @@ async def tool_d2_publish(args: dict, tg_id: int, username: str) -> dict:
         )
     except Exception as e:
         # Слот возвращается при любом сбое (Grist, сеть, канал).
-        mcp_counters.undo(tg_id, "publish")
+        mcp_counters.undo(token_hash, "publish")
         if isinstance(e, QuestionOpError):
             raise ToolError(_op_error_text(e, org))
         raise
     if result.message_id is None:
-        mcp_counters.undo(tg_id, "publish")
+        mcp_counters.undo(token_hash, "publish")
         raise ToolError("Публикация в Telegram не прошла — чтение осталось черновиком")
     previous = None
     if result.previous is not None:
@@ -588,7 +583,9 @@ async def tool_d2_publish(args: dict, tg_id: int, username: str) -> dict:
     }
 
 
-async def tool_d2_update_draft(args: dict, tg_id: int, username: str) -> dict:
+async def tool_d2_update_draft(
+    args: dict, tg_id: int, username: str, allowed_orgs: set, token_hash: str
+) -> dict:
     """Правка своего чтения: черновик — без окна, опубликованное — в окне
     EDIT_WINDOW от последнего сохранения (тело/тема/теги/статус; пост в
     Telegram правится)."""
@@ -601,7 +598,7 @@ async def tool_d2_update_draft(args: dict, tg_id: int, username: str) -> dict:
     row, question, _ = await _find_reading(uuid_)
     org = _question_org(question)
     allowed, reason, until = can_update_mcp(row, username)
-    if not await _d2_edit_allowed(tg_id, org) or reason == "not_owner":
+    if org not in allowed_orgs or reason == "not_owner":
         # Существование чужого вопроса не палим (как decision.py:565).
         raise ToolError(f"чтение с uuid '{uuid_}' не найдено")
     if reason == "window_closed":
@@ -642,7 +639,7 @@ async def tool_d2_update_draft(args: dict, tg_id: int, username: str) -> dict:
     # Слот лимита — после валидации аргументов (отказ не списывает лимит) и до
     # записи (см. d2_publish), возвращается при сбое.
     if published and not mcp_counters.take(
-        tg_id, "edit_published", MCP_EDIT_PUBLISHED_PER_DAY
+        token_hash, "edit_published", MCP_EDIT_PUBLISHED_PER_DAY
     ):
         raise ToolError(
             f"лимит правок опубликованного исчерпан ({MCP_EDIT_PUBLISHED_PER_DAY} в сутки)"
@@ -661,7 +658,7 @@ async def tool_d2_update_draft(args: dict, tg_id: int, username: str) -> dict:
         )
     except Exception:
         if published:
-            mcp_counters.undo(tg_id, "edit_published")
+            mcp_counters.undo(token_hash, "edit_published")
         raise
     logger.info(f"MCP d2_update_draft: uuid={uuid_} [{org}] by @{username} {updated}")
     out: dict[str, Any] = {"uuid": uuid_, "updated": updated}
@@ -671,7 +668,9 @@ async def tool_d2_update_draft(args: dict, tg_id: int, username: str) -> dict:
     return out
 
 
-async def tool_d2_preview(args: dict, tg_id: int, username: str) -> dict:
+async def tool_d2_preview(
+    args: dict, tg_id: int, username: str, allowed_orgs: set, token_hash: str
+) -> dict:
     """Предпросмотр поста: HTML в том виде, в каком его соберёт публикация
     (_d2_post_html — тот же источник, что веб /d2/preview). Ничего не пишет:
     ни Grist, ни Telegram. Режимы — как в вебе: uuid — существующее чтение
@@ -715,7 +714,7 @@ async def tool_d2_preview(args: dict, tg_id: int, username: str) -> dict:
         if row is None or question is None:
             raise ToolError(f"чтение с uuid '{uuid_}' не найдено")
         org = _question_org(question)
-        if not await _d2_edit_allowed(tg_id, org):
+        if org not in allowed_orgs:
             # Существование чужого вопроса не палим (как decision.py:565).
             raise ToolError(f"чтение с uuid '{uuid_}' не найдено")
         links_url = _question_links(question["id"], question_data)
@@ -749,7 +748,7 @@ async def tool_d2_preview(args: dict, tg_id: int, username: str) -> dict:
         body = str(args.get("body") or "")
         if not body:
             raise ToolError("поле 'body' обязательно")
-        if not await _d2_edit_allowed(tg_id, org):
+        if org not in allowed_orgs:
             raise ToolError(f"org '{org}' недоступна")
         status = status_arg or "❗️ #active"
         tags = _tags_arg(args) or []
@@ -787,7 +786,7 @@ async def tool_d2_preview(args: dict, tg_id: int, username: str) -> dict:
 TOOLS_LIST = [
     (
         "d2_list_orgs",
-        "Организации (воркспейсы), доступные владельцу токена. Вызывай первым, "
+        "Организации (воркспейсы), доступные этому токену. Вызывай первым, "
         "чтобы узнать допустимые значения параметра org остальных tools. "
         "tags — хештеги, уже используемые в вопросах орги (по частоте): "
         "рекомендуется брать их, а не создавать новые.",
@@ -991,7 +990,14 @@ TOOLS = {name: (desc, schema, fn) for name, desc, schema, fn in TOOLS_LIST}
 # ------------------------------------------------------------- JSON-RPC
 
 
-async def _handle(req: dict, tg_id: int, username: str, scope: str):
+async def _handle(
+    req: dict,
+    tg_id: int,
+    username: str,
+    scope: str,
+    token_orgs: str | None,
+    token_hash: str,
+):
     method = req.get("method")
     req_id = req.get("id")
 
@@ -1035,7 +1041,8 @@ async def _handle(req: dict, tg_id: int, username: str, scope: str):
         else:
             args = raw_args
         try:
-            result = await fn(args, tg_id, username)
+            allowed_orgs = await _allowed_orgs(tg_id, token_orgs)
+            result = await fn(args, tg_id, username, allowed_orgs, token_hash)
         except ToolError as e:
             return _rpc_result(
                 req_id,
@@ -1086,10 +1093,15 @@ async def mcp_endpoint():
         )
 
     username = (token.username or "").lstrip("@")
-    response = await _handle(req, int(token.tg_id), username, token.scope or "")
+    response = await _handle(
+        req, int(token.tg_id), username, token.scope or "", token.orgs, token.token_hash
+    )
     params = req.get("params")
     tool_name = params.get("name", "-") if isinstance(params, dict) else "-"
+    # Метка различает агентов одного владельца в логе; без метки — начало hash.
+    label = token.label or token.token_hash[:8]
     logger.info(
-        f"MCP {req.get('method')}/{tool_name} by @{username} (tg_id={token.tg_id})"
+        f"MCP {req.get('method')}/{tool_name} by @{username} "
+        f"(tg_id={token.tg_id}) [{label}]"
     )
     return response
