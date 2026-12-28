@@ -5,6 +5,7 @@ import re
 from datetime import datetime
 
 import pytest
+from quart import render_template
 from sqlalchemy import select
 from stellar_sdk import Keypair, Network, Server, TransactionEnvelope
 
@@ -103,7 +104,7 @@ async def test_published_transaction_imports_on_chain_signatures(client, db_sess
         response = await client.get(f"/sign_tools/{record['hash']}")
         assert response.status_code == 200
         body = await response.get_data(as_text=True)
-        assert "Published" in body
+        assert "Transaction successfully published" in body
 
         on_chain = TransactionEnvelope.from_xdr(
             record["envelope_xdr"], network_passphrase=PASSPHRASE
@@ -141,3 +142,36 @@ async def test_published_transaction_imports_on_chain_signatures(client, db_sess
         again = await client.get(f"/sign_tools/{record['hash']}")
         assert again.status_code == 200
         assert len(await signatures_of(db_session, record["hash"])) == len(matched)
+
+
+@pytest.mark.parametrize("state", [0, 1, 2])
+async def test_publication_banner(app, state):
+    tx_hash = "a" * 64
+    async with app.test_request_context(f"/sign_tools/{tx_hash}"):
+        body = await render_template(
+            "tabler_sign_sign.html",
+            tx_description="MTLA 352",
+            tx_hash=tx_hash,
+            uuid="",
+            user_id=1,
+            alert=None,
+            my_signature=None,
+            d2_question=None,
+            signers_table=[],
+            publish_state=(state, "2026-12-26 22:37:37"),
+            tx_body="",
+            bad_signers=set(),
+            signatures=[],
+            admin_weight=0,
+        )
+
+    published = state == 1
+    assert ("Transaction successfully published" in body) == published
+    assert ('class="analysis-panel" hidden' in body) == published
+    assert ('id="alert-btn"' in body) == (not published)
+    assert ('id="quickForm"' in body) == (not published)
+    assert "View all signers" in body
+    if published:
+        assert body.index("Transaction successfully published") < body.index(tx_hash)
+        assert "2026-12-26 22:37:37 UTC" in body
+        assert f"https://viewer.eurmtl.me/transaction/{tx_hash}" in body

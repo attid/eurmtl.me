@@ -5,6 +5,7 @@
     const run = byId('analyze');
     const list = byId('operation-list');
     const feedback = byId('analysis-feedback');
+    const published = review.querySelector('.analysis-panel').hidden;
     const member = review.dataset.member === '1';
     let snapshot = null;
     let xdr, tx, mode = 'Decoded';
@@ -60,8 +61,8 @@
         field('Fee', tx.fee + ' stroops');
         const until = Number(tx.timeBounds?.maxTime);
         if (until) {
-            const expired = until * 1000 < Date.now();
-            field(expired ? 'Expired' : 'Valid until', node('span',
+            const expired = !published && until * 1000 < Date.now();
+            field(published ? 'Max time' : expired ? 'Expired' : 'Valid until', node('span',
                 new Date(until * 1000).toUTCString(), expired ? 'text-danger' : ''));
         }
     }
@@ -286,7 +287,7 @@
     for (const btn of byId('review-modes').children) btn.onclick = () => show(btn.dataset.view);
     input?.addEventListener('input', preview);
     preview();
-    if (!input && !review.hidden) {
+    if (!published && !input && !review.hidden) {
         run.disabled = true;
         fetch(review.dataset.url, { cache: 'no-store' })
             .then(response => {

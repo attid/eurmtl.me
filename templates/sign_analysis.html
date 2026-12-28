@@ -6,7 +6,7 @@
         <span class="badge bg-blue-lt">Stellar Mainnet</span>
     </div>
     <dl id="transaction-meta"></dl>
-    <div class="analysis-panel">
+    <div class="analysis-panel"{% if published|default(false) %} hidden{% endif %}>
         <div class="review-head">
             <div><strong>Network analysis</strong>
                 <div class="text-secondary small" id="checked-at"></div>

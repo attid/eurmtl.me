@@ -43,6 +43,17 @@
     {% if record.has_votes|int < [record.threshold|int, 1]|max %}{% set progress.ready = false %}{% endif %}
 {% endfor %}
 {% set my_states = {'pending': ('Your signature is pending', 'warning', 'point'), 'signed': ('You have signed', 'success', 'check'), 'optional': ('Your signature is optional', 'info', 'info-circle'), 'not_signer': ('You are not a signer', 'secondary', 'user-x')} %}
+{% set published = publish_state[0] == 1 %}
+{% if published %}
+<div class="alert alert-success d-flex flex-wrap align-items-center gap-3" role="status">
+    <i class="ti ti-circle-check fs-1" aria-hidden="true"></i>
+    <div>
+        <strong class="fs-3">Transaction successfully published</strong>
+        <div>{{ publish_state[1] }} UTC</div>
+    </div>
+    <a class="btn btn-outline-success ms-auto" href="https://viewer.eurmtl.me/transaction/{{ tx_hash }}">View in Explorer ↗</a>
+</div>
+{% endif %}
 {% if d2_question %}
 <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
     <span class="badge bg-primary-lt">{{ d2_question.org }}</span>
@@ -56,7 +67,7 @@
     <div class="d-flex gap-2 flex-wrap">
         <button class="btn btn-sm" onclick="copy_url()"><i class="ti ti-link me-1"></i>Copy link</button>
         <button class="btn btn-sm" onclick="copy_tx()">Copy XDR</button>
-        {% if user_id > 0 %}
+        {% if user_id > 0 and not published %}
         <button class="btn btn-sm" onclick="add_alert()" id="alert-btn">
             <i class="ti {{ 'ti-bell-ringing' if alert else 'ti-bell-off' }} me-2" id="alert-icon"></i>Alert me
         </button>
@@ -93,11 +104,11 @@
         <div class="progress"><div class="progress-bar {{ 'bg-success' if reached }}" style="width: {{ [100, weight * 100 / needed]|min }}%"></div></div>
         {% endfor %}
         <a href="#signer-list" onclick="document.getElementById('signer-list').open=true">View all signers</a>
+        {% if not published %}
         <hr class="my-3">
         {% set signed_by_me = my_signature is mapping and my_signature.status == 'signed' %}
         {% if publish_state[0] %}
-        <strong class="{{ 'text-success' if publish_state[0] == 1 else 'text-danger' }}">
-            {{ 'Published' if publish_state[0] == 1 else 'Transaction failed' }}</strong>
+        <strong class="text-danger">Transaction failed</strong>
         <p class="text-secondary">{{ publish_state[1] }} UTC</p>
         <div class="d-grid gap-2 sign-actions" data-sign>
             {{ sign_actions(not progress.ready and not signed_by_me) }}
@@ -109,6 +120,7 @@
             {{ sign_actions(not progress.ready and not signed_by_me) }}
             <a href="?send" class="btn {{ 'btn-primary order-first' if progress.ready else 'btn-ghost-secondary' }}">Send to Stellar</a>
         </div>
+        {% endif %}
         {% endif %}
     </aside>
 </div>
@@ -562,5 +574,5 @@
         }
     }
 </script>
-<script src="/static/js/sign_tools.js?20261213-3"></script>
+<script src="/static/js/sign_tools.js?20261228-1"></script>
 {% endblock %}
