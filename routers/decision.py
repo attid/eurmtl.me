@@ -24,6 +24,7 @@ from services.rich_converter import html_to_rich_message
 from other.telegram_tools import skynet_bot
 from other.grist_tools import DEFAULT_ORG_NAME
 from services.transaction_service import TransactionService
+from services.d2_history import describe_edit
 from services.d2_readings import (
     SOURCE_WEB,
     Actor,
@@ -34,6 +35,7 @@ from services.d2_readings import (
     next_reading_owner,
     normalize_username,
     open_next_reading,
+    parse_clock,
     publish_reading,
     save_reading,
 )
@@ -1178,6 +1180,144 @@ async def cmd_d2_show(question_uuid):
         # иначе рассинхрон кнопок с сессией. Анониму контекст шапки не
         # нужен (шапка скрыта).
         **(workspace_ctx | {"question_org": org}),
+    )
+
+
+def _d2_fmt_dt(value) -> str:
+    """ISO-время из Grist → «30.12.2026 14:05 UTC»; пустое/битое — «—»."""
+    parsed = parse_clock(value)
+    return parsed.strftime("%d.%m.%Y %H:%M UTC") if parsed else "—"
+
+
+def _d2_history_groups(
+    question: dict, question_data: list[dict], logs: list[dict], current_uuid: str
+) -> list[dict]:
+    """История текста вопроса группами по чтениям (решение владельца
+    2026-12-30): чтение, с которого открыли, — первым, далее старшие чтения.
+    В группе версии от новой к старой: текущая — текст строки (кто менял
+    последним — из новейшей записи лога этого чтения), затем записи
+    D2_QUESTION_LOG этого чтения — каждая это текст ДО правки, EDITED_BY и
+    EDITED_AT в ней — кто и когда его заменил. Чистая функция: сборка
+    проверяется без стенда."""
+    rows = [
+        r for r in question_data if str(r.get("QUESTION_ID")) == str(question["id"])
+    ]
+    rows.sort(
+        key=lambda r: (str(r.get("UUID") or "") == current_uuid, _readings_int(r) or 0),
+        reverse=True,
+    )
+    logged: dict[str, list[dict]] = {}
+    for entry in logs:
+        if str(entry.get("QUESTION_ID")) != str(question["id"]):
+            continue
+        logged.setdefault(str(entry.get("UUID") or ""), []).append(entry)
+    current_title = question.get("TITLE") or ""
+    # Тема общая для вопроса. Следующее событие может быть в другом чтении.
+    next_title = current_title
+    titles_after = {}
+    for event in sorted(
+        (e for entries in logged.values() for e in entries),
+        key=lambda e: int(e.get("id") or 0),
+        reverse=True,
+    ):
+        titles_after[event["id"]] = next_title
+        next_title = event.get("TITLE") or ""
+    groups = []
+    for row in rows:
+        uuid_ = str(row.get("UUID") or "")
+        # Новые записи лога — большие id: порядок вставки надёжнее времени.
+        entries = sorted(
+            logged.get(uuid_, []), key=lambda e: int(e.get("id") or 0), reverse=True
+        )
+        if entries:
+            head = entries[0]
+            current = {
+                "label": "Текущая версия",
+                "by": head.get("EDITED_BY") or "",
+                "at": head.get("EDITED_AT") or "",
+                "source": head.get("SOURCE") or "",
+            }
+        else:
+            current = {
+                "label": "Исходный текст (правок не было)",
+                "by": row.get("CREATED_BY") or "",
+                "at": row.get("CREATED_AT") or "",
+                "source": "",
+            }
+        current.update(current=True, title=current_title, body=row.get("BODY") or "")
+        versions = [current]
+        for entry in entries:
+            previous = {
+                "label": "Версия до правки",
+                "current": False,
+                "by": entry.get("EDITED_BY") or "",
+                "at": entry.get("EDITED_AT") or "",
+                "source": entry.get("SOURCE") or "",
+                "title": entry.get("TITLE") or "",
+                "body": entry.get("BODY") or "",
+            }
+            after = {"title": titles_after[entry["id"]], "body": versions[-1]["body"]}
+            versions.append(previous | describe_edit(previous, after))
+        groups.append(
+            {
+                "reading": _readings_int(row) or 0,
+                "uuid": uuid_,
+                "is_current": uuid_ == current_uuid,
+                "is_draft": not _row_is_published(row),
+                "versions": versions,
+            }
+        )
+    return groups
+
+
+@blueprint.route("/d2/<question_uuid>/history", methods=("GET",))
+async def cmd_d2_history(question_uuid):
+    """История изменений текста вопроса (решение владельца 2026-12-30): все
+    чтения вопроса группами, версии от новой к старой. Только просмотр и
+    копирование — кнопок отката нет. Доступ — право правки чтения, с которого
+    открыли (автор, его доверенное лицо, секретарь орги); остальным — как
+    несуществующее. return_to не пишем: страница — тупик навигации, назад
+    ведёт хлебная крошка."""
+    from other.grist_tools import grist_manager, MTLGrist
+
+    anon = await _session_user_telegram_id() is None
+    data_row, question = await _find_question_row(question_uuid)
+    if data_row is None or question is None:
+        return await _d2_not_found("GET")
+    org = question.get("ORG") or DEFAULT_ORG_NAME
+    is_secretary, is_delegate = await _session_row_rights(org, data_row)
+    if (
+        anon
+        or not await _org_visible(org)
+        or not can_edit_row(
+            is_secretary=is_secretary,
+            row=data_row,
+            username=_session_username(),
+            is_delegate=is_delegate,
+        )
+    ):
+        return await _d2_not_found("GET")
+    _, question_data, _ = await _load_question_tables()
+    logs = (
+        await grist_manager.load_table_data(
+            MTLGrist.D2_QUESTION_LOG, filter_dict={"QUESTION_ID": [question["id"]]}
+        )
+        or []
+    )
+    groups = _d2_history_groups(
+        question, question_data, logs, str(data_row.get("UUID") or "")
+    )
+    for group in groups:
+        for version in group["versions"]:
+            version["at_fmt"] = _d2_fmt_dt(version["at"])
+    return await render_template(
+        "d2_history.html",
+        groups=groups,
+        question_title=question.get("TITLE") or "",
+        question_number=question.get("NUMBER"),
+        row_uuid=question_uuid,
+        versions_total=sum(len(g["versions"]) for g in groups),
+        **(await _d2_workspace_context() | {"question_org": org}),
     )
 
 

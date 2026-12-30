@@ -1,0 +1,75 @@
+{% extends 'tabler_base.html' %}
+{% block page_title %}D2 · История изменений вопроса №{{ question_number or "—" }}{% endblock %}
+{% block head_scripts %}
+<style>
+    .d2-history { overflow-wrap: anywhere; }
+    .d2-history summary { cursor: pointer; }
+    .d2-history img { max-width: 100%; height: auto; }
+    .d2-history .version { background: var(--tblr-bg-surface-secondary); overflow: auto; }
+    .d2-history .version > :last-child { margin-bottom: 0; }
+    .d2-history del, .d2-history ins { padding: 0 .15em; border-radius: .2em; }
+    .d2-history del + ins { margin-left: .25em; }
+    .d2-history del { background: #ffe1e1; color: #922020; }
+    .d2-history ins { background: #cff4dc; color: #125b32; }
+</style>
+{% endblock %}
+{% block content %}
+{% include 'd2_header_buttons.html' %}
+<div class="d2-history mx-auto mt-4" style="max-width: 56rem">
+    <a href="/d2/{{ row_uuid }}">← Вернуться к вопросу №{{ question_number or "—" }}</a>
+    <h2 class="mt-2 mb-1">{{ question_title }}</h2>
+    <div class="text-secondary mb-3">{{ question_org }} · чтений: {{ groups|length }} · версий: {{ versions_total }}</div>
+    {% for g in groups %}
+    <details class="border rounded mb-3"{% if g.is_current %} open{% endif %}>
+        <summary class="p-3">
+            <strong>Чтение {{ g.reading }}</strong>
+            {% if g.is_draft %}<span class="badge bg-warning-lt ms-1">черновик</span>{% endif %}
+            <span class="text-secondary ms-1">· версий: {{ g.versions|length }}</span>
+        </summary>
+        {% for v in g.versions %}
+        <details class="border-top p-3" data-version{% if v.current %} open{% endif %}>
+            <summary>
+                {% if v.current %}
+                <strong>{{ v.label }}</strong>
+                <span class="text-secondary">· {{ 'Последняя правка' if v.source else 'Автор' }} {{ v.by or '—' }} · {{ v.at_fmt }}</span>
+                {% else %}
+                <strong>{{ v.at_fmt }}</strong> · {{ v.by or '—' }}
+                <span class="badge bg-blue-lt">{{ v.kind }}</span>
+                {% endif %}
+                {% if v.source == 'web' %}<span class="badge bg-secondary-lt">веб</span>
+                {% elif v.source == 'mcp' %}<span class="badge bg-blue-lt">агент</span>{% endif %}
+            </summary>
+            <div class="d-flex flex-wrap gap-2 align-items-center my-2">
+                {% if not v.current %}
+                <div class="btn-group" data-switch hidden>
+                    <button class="btn btn-primary" aria-pressed="true">До правки</button>
+                    <button class="btn" aria-pressed="false">Что изменилось</button>
+                </div>
+                {% endif %}
+                <button class="btn ms-auto" data-copy hidden>Копировать текст</button>
+                <span role="status" class="small text-secondary"></span>
+            </div>
+            <div data-original>
+                {% if not v.current and v.title != question_title %}<p>Тема была: {{ v.title }}</p>{% endif %}
+                <div class="version rounded p-3">{{ v.body | safe }}</div>
+            </div>
+            {% if not v.current %}
+            <div data-diff hidden>
+                {% if v.title_changed %}<p>Тема: <del>{{ v.title }}</del> <ins>{{ v.new_title }}</ins></p>{% endif %}
+                {% if v.changes %}
+                <div class="version rounded p-3" style="white-space: pre-wrap">{% for op, part in v.changes %}{% if op == "del" %}<del>{{ part }}</del>{% elif op == "ins" %}<ins>{{ part }}</ins>{% else %}{{ part }}{% endif %}{% endfor %}</div>
+                {% elif v.body_changed %}Видимый текст совпадает. Могли измениться оформление, ссылки или изображения.
+                {% else %}Текст не изменился.{% endif %}
+            </div>
+            {% endif %}
+        </details>
+        {% endfor %}
+        <div class="border-top px-3 py-2"><a href="/d2/{{ g.uuid }}">Открыть чтение {{ g.reading }} →</a></div>
+    </details>
+    {% else %}
+    <p>У вопроса нет чтений.</p>
+    {% endfor %}
+    <p class="text-secondary small">В истории сохраняются текст и тема. Статус и теги не записываются. Для восстановления скопируйте текст до правки и вставьте его в вопрос.</p>
+</div>
+{% endblock %}
+{% block bottom_scripts %}<script src="/static/js/d2_history.js?20261230.2"></script>{% endblock %}
