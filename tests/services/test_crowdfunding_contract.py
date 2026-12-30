@@ -10,6 +10,7 @@ from services.contracts.handlers.crowdfunding_contract import (
     CREATE_CAMPAIGN_RESOURCE_FEE,
     CREATE_CAMPAIGN_WRITE_BYTES,
     CROWDFUNDING_SECTION_ID,
+    _decorate_summary,
     build_create_campaign_footprint,
     build_create_campaign_parameters,
     decode_scval_json,
@@ -371,13 +372,13 @@ def test_build_create_campaign_footprint_lists_code_and_storage_keys():
 async def test_load_active_campaigns_reads_pages_and_attaches_addresses():
     with _network():
         with _patched_reads() as read_mock:
-            campaigns = await load_active_campaigns()
+            campaigns = await load_active_campaigns(now_timestamp=NOW)
 
     assert campaigns == [
         {
             **_summary(),
             "status": "active",
-            "status_label": "Active",
+            "status_label": "Funding open",
             "address": CAMPAIGN_ID,
             "target_display": "300",
             "total_display": "105",
@@ -386,9 +387,52 @@ async def test_load_active_campaigns_reads_pages_and_attaches_addresses():
             "remaining": 1950000000,
             "remaining_display": "195",
             "is_full": False,
+            "ladder": False,
+            "milestone": 0,
+            "milestone_display": "",
+            "milestone_percent": 0.0,
+            "minimum_percent": 0.0,
         }
     ]
     assert read_mock.await_args.kwargs["rpc_url"] == NETWORK["rpc_url"]
+
+
+def test_decorate_summary_ladder_for_uncapped_campaign_above_minimum():
+    # 330 из 300 без капа: полоса идёт до 600, минимум на середине.
+    summary = _summary(allow_oversubscription=True, total=3_300_000_000)
+
+    decorated = _decorate_summary(summary, NOW)
+
+    assert decorated["status_label"] == "Funding open"
+    assert decorated["ladder"] is True
+    assert decorated["milestone"] == 6_000_000_000
+    assert decorated["milestone_display"] == "600"
+    assert decorated["milestone_percent"] == 55.0
+    assert decorated["minimum_percent"] == 50.0
+    assert decorated["progress_percent"] == 100.0
+
+    # 630 из 300: следующий рубеж 900.
+    next_step = _decorate_summary(
+        _summary(allow_oversubscription=True, total=6_300_000_000), NOW
+    )
+
+    assert next_step["milestone_display"] == "900"
+    assert next_step["milestone_percent"] == 70.0
+    assert next_step["minimum_percent"] == 33.33
+
+
+def test_decorate_summary_ladder_off_after_deadline_and_with_cap():
+    uncapped = _summary(allow_oversubscription=True, total=3_300_000_000)
+
+    overdue = _decorate_summary(uncapped, DEADLINE + 1)
+    assert overdue["ladder"] is False
+    assert overdue["milestone_percent"] == 0.0
+    assert overdue["status_label"] == "Active"
+
+    capped = _decorate_summary(_summary(total=3_300_000_000), NOW)
+    assert capped["ladder"] is False
+    assert capped["is_full"] is True
+    assert capped["status_label"] == "Active"
 
 
 @pytest.mark.asyncio

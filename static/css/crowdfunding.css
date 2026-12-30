@@ -18,6 +18,13 @@
 #cf .cf-track { height: .6rem; border-radius: .5rem; background: #e9eef5; margin: .75rem 0 1rem; overflow: hidden; }
 #cf .cf-fill { height: 100%; border-radius: .5rem; background: var(--tblr-primary, #206bc4); }
 #cf .cf-fill.cf-full { background: var(--tblr-success, #2fb344); }
+#cf .cf-ladder { position: relative; margin: .75rem 0 2.25rem; }
+#cf .cf-ladder .cf-track { margin: 0; overflow: visible; }
+#cf .cf-mark { position: absolute; top: -.19rem; bottom: -.19rem; width: 2px; border-radius: 1px; background: var(--tblr-body-color, #1e293b); }
+#cf .cf-scale-min, #cf .cf-scale-next { position: absolute; top: 1.05rem; white-space: nowrap; }
+#cf .cf-scale-min { transform: translateX(-50%); }
+#cf .cf-scale-next { right: 0; }
+#cf .cf-banner { margin-top: .75rem; padding: .6rem .75rem; border-radius: .5rem; background: var(--tblr-success-lt, #e3f5e8); color: var(--tblr-success, #238636); }
 #cf .cf-check { color: var(--tblr-success, #2fb344); font-weight: 700; margin-right: .4rem; }
 #cf .cf-info { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(0, 2fr); gap: .4rem .75rem; margin-top: .75rem; }
 #cf .cf-info > span:nth-child(odd) { color: var(--tblr-secondary, #637791); }
@@ -56,4 +63,6 @@
     #cf .cf-field > .form-control ~ .btn { flex-grow: 1; }
     #cf .cf-money:has(~ .btn ~ .btn) { flex-basis: 100%; }
     #cf .cf-money ~ .btn { flex-grow: 1; }
+    #cf .cf-scale-next { top: 2.1rem; }
+    #cf .cf-ladder { margin-bottom: 3.4rem; }
 }

@@ -329,13 +329,13 @@ async def _read(
     return decode_scval_json(value)
 
 
-def _decorate_summary(summary: dict) -> dict:
+def _decorate_summary(summary: dict, now_timestamp: int | None = None) -> dict:
     result = dict(summary)
     status = normalize_status(result.get("status", ""))
     target = result.get("target", 0)
     total = result.get("total", 0)
+    now = now_timestamp or int(datetime.now(tz=UTC).timestamp())
     result["status"] = status
-    result["status_label"] = STATUS_LABELS.get(status, status)
     result.setdefault("name", "")
     result.setdefault("description", "")
     result["target_display"] = format_token_amount(target)
@@ -347,6 +347,32 @@ def _decorate_summary(summary: dict) -> dict:
     result["remaining"] = max(target - total, 0)
     result["remaining_display"] = format_token_amount(result["remaining"])
     result["is_full"] = (not result["allow_oversubscription"]) and total >= target
+    is_open = now < result["deadline"]
+    # Без капа цель — минимум для выплаты, а не потолок: после её достижения
+    # полоса идёт до следующего рубежа с шагом в цель (10 → 20 → 30), чтобы
+    # сбор не выглядел оконченным. После дедлайна приём закрыт — лестница выключена.
+    ladder = (
+        status == "active"
+        and result["allow_oversubscription"]
+        and target > 0
+        and total >= target
+        and is_open
+    )
+    milestone = target * (total // target + 1) if ladder else 0
+    result["ladder"] = ladder
+    result["milestone"] = milestone
+    result["milestone_display"] = format_token_amount(milestone) if ladder else ""
+    result["milestone_percent"] = (
+        round(float(total) / float(milestone) * 100, 2) if ladder else 0.0
+    )
+    result["minimum_percent"] = (
+        round(float(target) / float(milestone) * 100, 2) if ladder else 0.0
+    )
+    result["status_label"] = (
+        "Funding open"
+        if status == "active" and not result["is_full"] and is_open
+        else STATUS_LABELS.get(status, status)
+    )
     return result
 
 
@@ -364,7 +390,9 @@ async def _read_optional(contract_id: str, function_name: str, default, network:
         return default
 
 
-async def _load_campaign_summary(address: str, network: dict) -> dict | None:
+async def _load_campaign_summary(
+    address: str, network: dict, now_timestamp: int | None = None
+) -> dict | None:
     """Сводку читаем у самой кампании: старые кампании возвращают её без имени,
     а фабрика на этом падает. Недоступную кампанию пропускаем, чтобы список не
     разваливался из-за одной."""
@@ -377,10 +405,10 @@ async def _load_campaign_summary(address: str, network: dict) -> dict | None:
             str(exc),
         )
         return None
-    return _decorate_summary({**summary, "address": address})
+    return _decorate_summary({**summary, "address": address}, now_timestamp)
 
 
-async def load_active_campaigns() -> list[dict]:
+async def load_active_campaigns(now_timestamp: int | None = None) -> list[dict]:
     """Карточки активных кампаний из активного списка фабрики."""
     network = get_crowdfunding_network()
     factory_id = network["factory_id"]
@@ -398,7 +426,10 @@ async def load_active_campaigns() -> list[dict]:
         )
         summaries.extend(
             await asyncio.gather(
-                *(_load_campaign_summary(address, network) for address in addresses)
+                *(
+                    _load_campaign_summary(address, network, now_timestamp)
+                    for address in addresses
+                )
             )
         )
     return [summary for summary in summaries if summary is not None]
@@ -455,7 +486,7 @@ async def load_campaign_detail(
         )
 
     now = now_timestamp or int(datetime.now(tz=UTC).timestamp())
-    decorated = _decorate_summary(summary)
+    decorated = _decorate_summary(summary, now)
     decorated["description"] = description
     decorated["created_at_display"] = format_utc_timestamp(campaign_info["created_at"])
     status = decorated["status"]

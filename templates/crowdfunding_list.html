@@ -1,7 +1,7 @@
 {% extends 'tabler_base.html' %}
 
 {% block page_title %}Crowdfunding{% endblock %}
-{% block head_scripts %}{{ super() }}<link rel="stylesheet" href="/static/css/crowdfunding.css?20261224">{% endblock %}
+{% block head_scripts %}{{ super() }}<link rel="stylesheet" href="/static/css/crowdfunding.css?20261230">{% endblock %}
 
 {% block content %}
 <section id="cf" data-context='{{ {"prefillUser": prefill_user, "detectedAddress": detected_user_address, "limits": terms.limits if terms else {}} | tojson }}'>
@@ -34,14 +34,27 @@
                         <span class="cf-number">{{ loop.index }}</span>
                         <a class="btn cf-link cf-name" href="/contracts/crowdfunding/{{ campaign.address }}">{{ campaign.name or 'Unnamed campaign' }}</a>
                     </div>
-                    <span class="badge {{ 'bg-green-lt' if campaign.is_full else 'bg-blue-lt' }}">{{ 'Target reached' if campaign.is_full else 'Active' }}</span>
+                    <span class="badge {{ 'bg-green-lt' if campaign.is_full else 'bg-blue-lt' }}">{{ 'Target reached' if campaign.is_full else campaign.status_label or 'Active' }}</span>
                 </div>
                 {% if campaign.description %}<p class="cf-muted my-2">{{ campaign.description }}</p>{% endif %}
                 <div class="cf-line">
+                    {% if campaign.ladder %}
+                    <div><span class="cf-amount">{{ campaign.total_display }}</span> <b>EURMTL</b> <span class="cf-muted">total raised · minimum {{ campaign.target_display }} reached</span></div>
+                    <b class="text-primary">{{ campaign.milestone_percent }}%</b>
+                    {% else %}
                     <div><span class="cf-amount">{{ campaign.total_display }}</span> <b>EURMTL</b> <span class="cf-muted">of {{ campaign.target_display }}</span></div>
                     <b class="{{ 'text-success' if campaign.is_full else 'text-primary' }}">{{ campaign.progress_percent }}%</b>
+                    {% endif %}
                 </div>
+                {% if campaign.ladder %}
+                <div class="cf-ladder">
+                    <div class="cf-track"><div class="cf-fill" style="width: {{ campaign.milestone_percent }}%"></div><span class="cf-mark" style="left: {{ campaign.minimum_percent }}%"></span></div>
+                    <span class="cf-scale-min cf-muted" style="left: {{ campaign.minimum_percent }}%">Minimum: {{ campaign.target_display }} EURMTL</span>
+                    <span class="cf-scale-next cf-muted">Next milestone: {{ campaign.milestone_display }} EURMTL</span>
+                </div>
+                {% else %}
                 <div class="cf-track"><div class="cf-fill {{ 'cf-full' if campaign.is_full }}" style="width: {{ campaign.progress_percent }}%"></div></div>
+                {% endif %}
                 <div class="cf-line">
                     <span class="cf-muted">{{ campaign.investor_count }} investor(s) · <span data-cf-time="{{ campaign.deadline }}" data-cf-time-exact="{{ campaign.deadline_display }}">{{ campaign.deadline_display }}</span></span>
                     <span class="cf-actions">
