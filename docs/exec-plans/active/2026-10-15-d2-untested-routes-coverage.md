@@ -5,7 +5,7 @@
 ## Контекст
 
 Инцидент 2026-10-15: `GET /d2/copy` падал 500 с 9 октября
-(`UndefinedError: 'readings_total' is undefined`, фикс `38e0864`). Причина
+(`UndefinedError: 'readings_total' is undefined`, фикс `338d2bc`). Причина
 пробоя: у `/d2/copy` не было ни одного теста. Аудит показал ещё три роута без
 покрытия: `POST /d2/template/from`, `GET /d2/number`, отказные ветки
 `GET/POST /d2/<uuid>`.
@@ -44,7 +44,7 @@
 - `uv run --extra dev pytest tests/routers/test_d2_copy_template.py` — зелёный.
 - Релевантные d2-файлы не деградировали; `ruff check`, `ruff format --check`,
   `pyright` на новых файлах чисто.
-- Регрессия инцидента: тест `/d2/copy` на коде до `38e0864` падает (проверено
+- Регрессия инцидента: тест `/d2/copy` на коде до `338d2bc` падает (проверено
   смоуком при фиксе), после — зелёный.
 
 ## Паттерны

@@ -52,7 +52,7 @@ trustline не строился; в декодере (`xdr_parser.py`) проп�
 
 ## Изменения
 
-Ошибка 1 (коммит `74478eb`):
+Ошибка 1 (коммит `f1e55b0`):
 
 - `other/web_tools.py` — `get_web_request(..., timeout=None)`.
 - `services/transaction_submit.py` (новый) — `submit_transaction(envelope,
@@ -71,7 +71,7 @@ trustline не строился; в декодере (`xdr_parser.py`) проп�
 - `other/stellar_soroban.py` — `submit_signed_transaction`: `poll_attempts` /
   `poll_interval_seconds` параметрами; тесты больше не ждут 10 × 1 с.
 
-Ошибка 2, шаг 1 (коммит `67d335a`):
+Ошибка 2, шаг 1 (коммит `177346f`):
 
 - `services/stellar_client.py` — `PoolDataUnavailableError`,
   `pool_data_usable()`, `get_pool_data_or_fail()`: заглушка → ошибка с именем
@@ -107,7 +107,7 @@ trustline не строился; в декодере (`xdr_parser.py`) проп�
 
 ## Проверка (2026-12-07)
 
-После коммитов `74478eb` + `67d335a`: `pytest tests` — **1134 passed,
+После коммитов `f1e55b0` + `177346f`: `pytest tests` — **1134 passed,
 9 skipped за 86,9 с** (до правок 1118 / 8 за 97,9 с; самый медленный тест
 1,56 с вместо 9,06 с). `just check-changed`, `just lint`, `just fmt-check`,
 `just types` (0 errors), `just arch-test` — passed.

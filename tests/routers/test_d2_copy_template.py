@@ -2,7 +2,7 @@
 отказные ветки /d2/<uuid>.
 
 Регрессия инцидента 2026-10-15: cmd_d2_copy рендерил d2_form.html без
-readings_total (500 с 224dd15, фикс 38e0864) — контракт «каждый рендер
+readings_total (500 с 5096f25, фикс 338d2bc) — контракт «каждый рендер
 d2_form передаёт readings_total и workspace context» закреплён тестом.
 
 Известная порядковая зависимость (решение владельца 2026-12-16: оставить
@@ -15,7 +15,7 @@ test_template_from_empty_title_falls_back_to_question_title:
 /d2/copy и /d2/template/from отвечают 404 «Decision not exist =(»,
 post_data не вызывается. Файл отдельно и just test / just check (файлы идут
 по алфавиту, reading_autostatus — после) зелёные; воспроизводится и на
-коммите до 4acfc4b, с правкой переключателя не связано. Предположительно
+коммите до b6abe0f, с правкой переключателя не связано. Предположительно
 между файлами остаётся горячим кеш таблиц вопросов (question_tables_cache),
 и поиск по UUID не видит подменённых строк — причина не разбиралась.
 """
@@ -54,7 +54,7 @@ def _pfm_visible_mocks():
 async def test_copy_renders_form_with_readings_and_workspace(client):
     """Копия PFM-вопроса: 200, тема «(копия)», радио чтений = readings орги.
 
-    Регрессия 224dd15: без readings_total рендер падал 500. Заодно
+    Регрессия 5096f25: без readings_total рендер падал 500. Заодно
     закрепляет workspace context (org_names для d2_header_buttons.html).
     """
     await _login(client)
