@@ -16,17 +16,20 @@
    {
     "id": 1,
     "account_id": "GACKTN5DAZGWXRWB2WLM6OPBDHAMT6SJNGLJZPQMEZBUR4JUGBX2UK7V",
-    "telegram_id": 1837984392
+    "telegram_id": 1837984392,
+    "username": "itolstov"
    },
    {
     "id": 2,
     "account_id": "GB6E7SNNIOUXKVTYELGSSLUW3EHCPYTQCUQJKQQKGEUQH4BIGAFFGV4C",
-    "telegram_id": 1863399780
+    "telegram_id": 1863399780,
+    "username": "attid"
    },
    {
     "id": 3,
     "account_id": "GCVTXUMIUAENJH2XY4AOVGTJKPSCOXW3746PUH7QFGPBDOPPHYLIGORA",
-    "telegram_id": 24680
+    "telegram_id": 24680,
+    "username": "goramember"
    }
   ],
   "Accounts": [
@@ -76,6 +79,7 @@
     ]
    }
   ],
+  "D2_DELEGATES": [],
   "D2_IMAGES": [],
   "D2_QUESTIONS": [
    {

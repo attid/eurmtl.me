@@ -56,6 +56,9 @@ _D2_SCHEMAS: dict[str, set[str]] = {
         "EDITED_AT",
         "SOURCE",
     },
+    # Доверенные лица авторов (routers/decision.py, /d2/delegates): пара
+    # ORG/OWNER(@username)/DELEGATE(telegram_id), отзыв — ACTIVE=False.
+    "D2_DELEGATES": {"ORG", "OWNER", "DELEGATE", "ACTIVE"},
 }
 
 

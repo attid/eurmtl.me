@@ -20,15 +20,23 @@ def _clear_org_caches():
     """Кеши видимости переживают тесты (TTL 60с+) — чистим, как в
     test_d2_workspace.py, иначе чужой прогон может подсадить видимость."""
     from other.grist_tools import org_signers_cache
-    from routers.decision import question_tables_cache, secretary_ids_cache
+    from routers.decision import (
+        delegates_cache,
+        question_tables_cache,
+        secretary_ids_cache,
+    )
 
-    org_signers_cache.cache.clear()
-    secretary_ids_cache.cache.clear()
-    question_tables_cache.cache.clear()
+    caches = (
+        org_signers_cache,
+        secretary_ids_cache,
+        question_tables_cache,
+        delegates_cache,
+    )
+    for cache in caches:
+        cache.cache.clear()
     yield
-    org_signers_cache.cache.clear()
-    secretary_ids_cache.cache.clear()
-    question_tables_cache.cache.clear()
+    for cache in caches:
+        cache.cache.clear()
 
 
 QUESTIONS = [
@@ -499,10 +507,11 @@ async def test_mcp_update_draft_patches_body(client, secretary_token):
 
 
 @pytest.mark.asyncio
-async def test_mcp_update_foreign_draft_hidden(client, secretary_token):
-    """Чужой черновик (автор — не владелец токена) MCP не правит, и существование
-    его не палим — «не найдено» (секретарь правит чужое только через веб;
-    опубликованное своё в окне правится — tests/routers/test_mcp_publish.py)."""
+async def test_mcp_update_foreign_draft_as_secretary(client, secretary_token):
+    """Секретарь правит чужой черновик через агента (решение владельца
+    2026-12-30: секретарю — правка любого чтения своей орги; публикация чужого
+    черновика остаётся в вебе). Чужое для не-секретаря и не-доверенного —
+    «не найдено» на настоящем пути (tests/routers/test_mcp_publish.py)."""
     foreign = [dict(r) for r in QUESTION_DATA]
     foreign[1]["CREATED_BY"] = "@other"
     signer, secretary, mcp_secretary, tables = _secretary_mocks(question_data=foreign)
@@ -527,10 +536,11 @@ async def test_mcp_update_foreign_draft_hidden(client, secretary_token):
             headers=_auth(secretary_token),
         )
     data = await response.get_json()
-    assert data["result"]["isError"] is True
-    assert "не найдено" in data["result"]["content"][0]["text"]
-    patch_mock.assert_not_called()
-    post_mock.assert_not_called()
+    assert not data["result"].get("isError"), data
+    payload = json.loads(data["result"]["content"][0]["text"])
+    assert payload == {"uuid": "draft-uuid-002", "updated": ["BODY"]}
+    assert patch_mock.called  # строка чужого черновика обновлена
+    assert post_mock.called  # старая версия — в лог
 
 
 @pytest.mark.asyncio

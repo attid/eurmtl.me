@@ -42,6 +42,8 @@ STAND_TABLES = (
     "EURMTL_users",
     "EURMTL_accounts",
     "EURMTL_secretaries",
+    # Доверенные лица авторов (пары «кому доверяю»), сид — пустая таблица.
+    "D2_DELEGATES",
 )
 START_TIMEOUT_SECONDS = 10.0
 STOP_TIMEOUT_SECONDS = 5.0
@@ -78,9 +80,18 @@ class D2Stand:
 
 def _clear_caches() -> None:
     from other.grist_tools import org_signers_cache
-    from routers.decision import question_tables_cache, secretary_ids_cache
+    from routers.decision import (
+        delegates_cache,
+        question_tables_cache,
+        secretary_ids_cache,
+    )
 
-    for cache in (question_tables_cache, org_signers_cache, secretary_ids_cache):
+    for cache in (
+        question_tables_cache,
+        org_signers_cache,
+        secretary_ids_cache,
+        delegates_cache,
+    ):
         cache.cache.clear()
 
 

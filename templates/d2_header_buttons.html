@@ -3,6 +3,7 @@
     <span class="badge bg-blue-lt align-self-center">Воркспейс: {{ org }}</span>
     <a class="btn btn-primary" href="/d2/fragment/new">Создать вопрос</a>
     {% if not d2_hide_list_link %}<a class="btn btn-outline-primary" href="/d2/fragment/edit">Открыть список</a>{% endif %}
+    {% if not d2_hide_delegates_link %}<a class="btn btn-outline-primary" href="/d2/delegates">Доверенные</a>{% endif %}
     <form method="post" action="/d2/workspace" class="ms-auto">
         <select name="org" class="form-select" onchange="this.form.submit()">
             {% for name in org_names %}

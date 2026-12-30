@@ -31,6 +31,8 @@ from services.d2_readings import (
     can_edit_row,
     can_publish_web,
     create_question,
+    next_reading_owner,
+    normalize_username,
     open_next_reading,
     publish_reading,
     save_reading,
@@ -67,6 +69,9 @@ def d2_pager_pages(page, total_pages):
 
 
 secretary_ids_cache = AsyncTTLCache(ttl_seconds=60)  # Предвыборка секретарей
+# Доверенные лица авторов (D2_DELEGATES): тот же TTL, что у секретарей —
+# отзыв доверия вступает в силу в пределах минуты.
+delegates_cache = AsyncTTLCache(ttl_seconds=60)
 
 
 async def _secretaries_by_account() -> dict[str, set[int]]:
@@ -144,6 +149,64 @@ async def _is_org_secretary(org: str) -> bool:
     if user_id is None:
         return False
     return user_id in await _org_secretary_addresses(org)
+
+
+async def _delegates_by_org_owner() -> dict[tuple[str, str], set[int]]:
+    """Активные пары доверия: {(ORG, OWNER): {telegram_id доверенных}}.
+
+    OWNER — @username автора в том же виде, что CREATED_BY (без '@', lower).
+    Строка с ACTIVE=False — отозванное доверие — не считается. Таблицу в
+    Grist создаёт владелец; пока её нет или она не читается — пусто, никому
+    никаких прав не добавляется (решение владельца 2026-12-30: доверенное
+    лицо имеет права автора на его вопросах, внутри одной орги).
+    """
+    from other.grist_tools import grist_manager, MTLGrist
+
+    cached = await delegates_cache.get("pairs")
+    if cached is not None:
+        return cached
+    pairs: dict[tuple[str, str], set[int]] = {}
+    for record in await grist_manager.load_table_data(MTLGrist.D2_DELEGATES) or []:
+        owner = normalize_username(record.get("OWNER"))
+        try:
+            tg_id = int(record.get("DELEGATE"))
+        except (TypeError, ValueError):
+            continue
+        if record.get("ACTIVE") is False or not owner or tg_id <= 0:
+            continue
+        pairs.setdefault((str(record.get("ORG") or ""), owner), set()).add(tg_id)
+    await delegates_cache.set("pairs", pairs)
+    return pairs
+
+
+async def _is_org_secretary_id(org: str, tg_id: int | None) -> bool:
+    """Секретарь счёта MAIN_ADDRESS орги — по telegram_id, без сессии (MCP)."""
+    return tg_id is not None and tg_id in await _org_secretary_addresses(org)
+
+
+async def _is_delegate(org: str, row: dict | None, tg_id: int | None) -> bool:
+    """Доверенное лицо автора строки в этой орге (активная пара D2_DELEGATES)."""
+    owner = normalize_username((row or {}).get("CREATED_BY"))
+    if not owner or tg_id is None:
+        return False
+    return tg_id in (await _delegates_by_org_owner()).get((org, owner), set())
+
+
+async def _row_rights(
+    org: str, row: dict | None, tg_id: int | None
+) -> tuple[bool, bool]:
+    """Права действующего на строку чтения: (секретарь орги, доверенное лицо
+    автора). Одно место для веба (сессия) и MCP (владелец токена); сами
+    предикаты — services/d2_readings."""
+    return (
+        await _is_org_secretary_id(org, tg_id),
+        await _is_delegate(org, row, tg_id),
+    )
+
+
+async def _session_row_rights(org: str, row: dict | None) -> tuple[bool, bool]:
+    """_row_rights для текущей сессии."""
+    return await _row_rights(org, row, await _session_user_telegram_id())
 
 
 async def _d2_edit_allowed(org: str) -> bool:
@@ -639,6 +702,119 @@ async def cmd_d2_workspace():
     return redirect("/d2")
 
 
+@blueprint.route("/d2/delegates", methods=("GET", "POST"))
+async def cmd_d2_delegates():
+    """«Кому доверяю править мои вопросы» в воркспейсе (решение владельца
+    2026-12-30). Доверие — внутри одной орги (колонка ORG), действует на все
+    вопросы автора; доверенному — права автора. Список — подписанты текущей
+    орги, кроме себя. Отзыв — ACTIVE=False в строке пары (строка не удаляется:
+    повторное доверие поднимает её обратно)."""
+    from other.grist_tools import grist_manager, MTLGrist, org_signer_users
+
+    org = await _d2_session_org()
+    if not org:
+        await flash("Сначала выберите организацию (воркспейс).")
+        return redirect("/d2")
+    owner = normalize_username(_session_username())
+    if not owner:
+        # Пользователей без Telegram-username в совете не бывает (решение
+        # 2026-11-28) — но пустого владельца пары в таблицу не пишем.
+        await flash(
+            "У вашего профиля нет имени пользователя Telegram — доверить правку нельзя."
+        )
+        return redirect("/d2")
+    own_tg = await _session_user_telegram_id()
+    signers = await org_signer_users(org)
+    signer_ids = {p["telegram_id"] for p in signers}
+
+    if request.method == "POST":
+        form_data = await request.form
+        if form_data.get("org") != org:
+            await flash(
+                "Организация изменилась. Права не сохранены. Проверьте выбранную организацию."
+            )
+            return redirect("/d2/delegates")
+        wanted = {int(v) for v in form_data.getlist("delegate") if str(v).isdigit()}
+        # Доверить можно только подписанту этой орги: ручной POST с чужим id
+        # ничего не даёт (гейт орги всё равно закроет), но и мусора не пишем.
+        wanted &= signer_ids
+        # Таблица читается без кеша: страница — источник изменений.
+        mine: dict[int, dict] = {}
+        for record in await grist_manager.load_table_data(MTLGrist.D2_DELEGATES) or []:
+            if (
+                record.get("ORG") != org
+                or normalize_username(record.get("OWNER")) != owner
+            ):
+                continue
+            try:
+                mine[int(record.get("DELEGATE"))] = record
+            except (TypeError, ValueError):
+                continue
+        to_add = sorted(wanted - set(mine))
+        to_raise = sorted(
+            t for t in wanted & set(mine) if mine[t].get("ACTIVE") is False
+        )
+        to_revoke = sorted(
+            t for t in set(mine) - wanted if mine[t].get("ACTIVE") is not False
+        )
+        try:
+            if to_add:
+                await grist_manager.post_data(
+                    MTLGrist.D2_DELEGATES,
+                    {
+                        "records": [
+                            {
+                                "fields": {
+                                    "ORG": org,
+                                    "OWNER": "@" + owner,
+                                    "DELEGATE": tg_id,
+                                    "ACTIVE": True,
+                                }
+                            }
+                            for tg_id in to_add
+                        ]
+                    },
+                )
+            if to_raise or to_revoke:
+                await grist_manager.patch_data(
+                    MTLGrist.D2_DELEGATES,
+                    {
+                        "records": [
+                            {"id": mine[t]["id"], "fields": {"ACTIVE": True}}
+                            for t in to_raise
+                        ]
+                        + [
+                            {"id": mine[t]["id"], "fields": {"ACTIVE": False}}
+                            for t in to_revoke
+                        ]
+                    },
+                )
+        except Exception as e:
+            # Grist недоступен / таблицы нет: честный отказ, права не меняются.
+            logger.warning(f"D2 delegates save error [{org}] by @{owner}: {e}")
+            await flash(
+                "Не удалось сохранить доверенных — ошибка Grist. Попробуйте ещё раз."
+            )
+            return redirect("/d2/delegates")
+        _d2_invalidate_cache()
+        await flash("Доверенные сохранены.", "good")
+        return redirect("/d2/delegates")
+
+    delegates = (await _delegates_by_org_owner()).get((org, owner), set())
+    people = [
+        {**p, "checked": p["telegram_id"] in delegates}
+        for p in signers
+        if p["telegram_id"] != own_tg
+    ]
+    return await render_template(
+        "d2_delegates.html",
+        people=sorted(people, key=lambda person: not person["checked"]),
+        selected_count=sum(p["checked"] for p in people),
+        d2_hide_delegates_link=True,
+        **await _d2_workspace_context(),
+    )
+
+
 question_tables_cache = AsyncTTLCache(ttl_seconds=5)
 
 
@@ -666,6 +842,7 @@ async def _load_question_tables():
 def _d2_invalidate_cache() -> None:
     """Сброс кеша после записи в D2_* таблицы."""
     question_tables_cache.cache.clear()
+    delegates_cache.cache.clear()
 
 
 def _readings_int(row) -> int | None:
@@ -809,14 +986,18 @@ async def cmd_d2_show(question_uuid):
 
     # Право правки — явный предикат (не шорткат от anon): абстракция
     # прав доступа не должна зависеть от видимости орги. Мутации — автору
-    # строки и секретарю орги (решение владельца 2026-12-01): предикат
+    # строки, секретарю орги (решение владельца 2026-12-01) и доверенному
+    # лицу автора в этой орге (2026-12-30): предикат
     # services.d2_readings.can_edit_row.
-    is_secretary = await _is_org_secretary(org)
+    is_secretary, is_delegate = await _session_row_rights(org, data_row)
     user_weight = (
         1
         if not anon
         and can_edit_row(
-            is_secretary=is_secretary, row=data_row, username=_session_username()
+            is_secretary=is_secretary,
+            row=data_row,
+            username=_session_username(),
+            is_delegate=is_delegate,
         )
         else 0
     )
@@ -851,10 +1032,13 @@ async def cmd_d2_show(question_uuid):
                 data_row
             )
             if publish_now and not can_publish_web(
-                is_secretary=is_secretary, row=data_row, username=_session_username()
+                is_secretary=is_secretary,
+                row=data_row,
+                username=_session_username(),
+                is_delegate=is_delegate,
             ):
                 await flash(
-                    "Публиковать могут только секретари (владелец — свой черновик)."
+                    "Публиковать могут только секретари (автор и его доверенные — свой черновик)."
                 )
                 return redirect(f"/d2/{question_uuid}")
             # Правка того же чтения: Grist + правка поста в TG (сервис).
@@ -891,6 +1075,8 @@ async def cmd_d2_show(question_uuid):
                 reading=new_reading,
                 as_draft=as_draft,
                 actor=actor,
+                # Доверенное лицо открывает чтение на авторе вопроса.
+                owner=next_reading_owner(data_row, _session_username(), is_delegate),
             )
         except QuestionOpError as e:
             if e.code == "reading_exists":
@@ -931,12 +1117,16 @@ async def cmd_d2_show(question_uuid):
     ]
     readings_total = _org_readings(org)
     is_draft = not _row_is_published(data_row)
-    # Републикация опубликованного чтения (правка поста на месте) — секретарю.
+    # Републикация опубликованного чтения (правка поста на месте) — секретарю:
+    # у автора этого права нет, у его доверенного лица — тоже.
     can_republish = (
         not readonly_view
         and not is_draft
         and can_publish_web(
-            is_secretary=is_secretary, row=data_row, username=_session_username()
+            is_secretary=is_secretary,
+            row=data_row,
+            username=_session_username(),
+            is_delegate=is_delegate,
         )
     )
     # Транзакции чтения — справочно в редакторе; у черновика без привязок —
@@ -1004,14 +1194,19 @@ async def cmd_d2_publish(question_uuid):
     org = question.get("ORG") or DEFAULT_ORG_NAME
     if not await _org_visible(org):
         return "Decision not exist =(", 404
-    # Секретарь — всегда (в т.ч. републикация удалённого поста); владелец —
-    # только публикацию своего черновика (решение владельца 2026-10-15).
+    # Секретарь — всегда (в т.ч. републикация удалённого поста); автор —
+    # только публикацию своего черновика (решение владельца 2026-10-15), его
+    # доверенное лицо — то же, что автор (2026-12-30).
+    is_secretary, is_delegate = await _session_row_rights(org, data_row)
     if not can_publish_web(
-        is_secretary=await _is_org_secretary(org),
+        is_secretary=is_secretary,
         row=data_row,
         username=_session_username(),
+        is_delegate=is_delegate,
     ):
-        await flash("Публиковать могут только секретари (владелец — свой черновик).")
+        await flash(
+            "Публиковать могут только секретари (автор и его доверенные — свой черновик)."
+        )
         return redirect(f"/d2/{question_uuid}")
     return await _publish_row(question_uuid, data_row, question, await _session_actor())
 
@@ -1147,10 +1342,12 @@ async def cmd_d2_preview():
         if data_row is None or question is None:
             return "Decision not exist =(", 404
         org = question.get("ORG") or DEFAULT_ORG_NAME
+        is_secretary, is_delegate = await _session_row_rights(org, data_row)
         if not await _org_visible(org) or not can_edit_row(
-            is_secretary=await _is_org_secretary(org),
+            is_secretary=is_secretary,
             row=data_row,
             username=_session_username(),
+            is_delegate=is_delegate,
         ):
             # Тот же предикат, что и сохранение (та же форма).
             return "Decision not exist =(", 404
@@ -1173,8 +1370,11 @@ async def cmd_d2_preview():
             preview_uuid = question_uuid
             username = data_row.get("CREATED_BY") or ""
         else:
-            # Новое чтение: автор — тот, кто его создаёт (как в cmd_d2_show).
-            username = "@" + _session_username()
+            # Новое чтение: автор — тот, кто его создаёт (как в cmd_d2_show);
+            # доверенное лицо открывает его на авторе вопроса.
+            username = next_reading_owner(
+                data_row, _session_username(), is_delegate
+            ) or ("@" + _session_username())
         # Теги существующего вопроса — из формы: с ними «Сохранить и
         # обновить в Telegram» соберёт пост и запишет TAGS (кнопка
         # «Опубликовать» форму не шлёт — берёт TAGS из строки).

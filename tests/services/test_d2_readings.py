@@ -27,6 +27,7 @@ from services.d2_readings import (
     create_question,
     editable_until,
     is_owner,
+    next_reading_owner,
     open_next_reading,
     publish_reading,
     save_reading,
@@ -125,6 +126,94 @@ def test_mcp_rights_own_draft_only():
     assert can_publish_mcp(own_draft, "attid") == (False, "not_owner")
     assert can_open_next_mcp(own_published, "attid") == (False, "not_owner")
     assert can_open_next_mcp(own_published, "itolstov") == (True, "")
+
+
+def test_delegate_has_author_rights():
+    """Доверенное лицо автора (флаг от маршрута — активная пара D2_DELEGATES)
+    имеет права автора, решение владельца 2026-12-30: правка и публикация
+    его черновика в вебе, публикация и перенос в MCP. Републикация
+    опубликованного — не авторское право, у доверенного его нет."""
+    foreign_draft = {"CREATED_BY": "@author", "TELEGRAM_LINK": ""}
+    foreign_published = {**foreign_draft, "TELEGRAM_LINK": "https://t.me/c/1/2"}
+    assert can_edit_row(
+        is_secretary=False, row=foreign_draft, username="delegate", is_delegate=True
+    )
+    assert not can_edit_row(  # без пары — чужое как несуществующее
+        is_secretary=False, row=foreign_draft, username="delegate"
+    )
+    assert can_publish_web(
+        is_secretary=False, row=foreign_draft, username="delegate", is_delegate=True
+    )
+    assert not can_publish_web(
+        is_secretary=False, row=foreign_published, username="delegate", is_delegate=True
+    )
+    assert can_publish_mcp(foreign_draft, "delegate", is_delegate=True) == (True, "")
+    assert can_publish_mcp(foreign_published, "delegate", is_delegate=True) == (
+        False,
+        "already_published",
+    )
+    assert can_open_next_mcp(foreign_published, "delegate", is_delegate=True) == (
+        True,
+        "",
+    )
+    fresh = {
+        **foreign_published,
+        "CREATED_AT": "2026-01-01T00:00:00",
+        "UPDATED_AT": "2026-11-25T12:00:00+00:00",
+    }
+    until = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc)
+    assert can_update_mcp(fresh, "delegate", now=NOW, is_delegate=True) == (
+        True,
+        "",
+        until,
+    )
+    # Окно для доверенного то же, что для автора.
+    assert (
+        can_update_mcp(fresh, "delegate", now=NOW + EDIT_WINDOW, is_delegate=True)[1]
+        == "window_closed"
+    )
+
+
+def test_secretary_updates_foreign_via_mcp_within_window():
+    """Секретарь через агента правит любое чтение своей орги (решение
+    владельца 2026-12-30) — только правка: окно 7 дней как у автора, а
+    публикация чужого черновика и перенос остаются в вебе."""
+    fresh = {
+        "CREATED_BY": "@author",
+        "TELEGRAM_LINK": "https://t.me/c/1/5",
+        "CREATED_AT": "2026-01-01T00:00:00",
+        "UPDATED_AT": "2026-11-25T12:00:00+00:00",
+    }
+    until = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc)
+    assert can_update_mcp(fresh, "secretary", now=NOW, is_secretary=True) == (
+        True,
+        "",
+        until,
+    )
+    assert (
+        can_update_mcp(fresh, "secretary", now=NOW + EDIT_WINDOW, is_secretary=True)[1]
+        == "window_closed"
+    )
+    draft = {"CREATED_BY": "@author", "TELEGRAM_LINK": ""}
+    assert can_update_mcp(draft, "secretary", now=NOW, is_secretary=True) == (
+        True,
+        "",
+        None,
+    )
+    assert can_publish_mcp(draft, "secretary") == (False, "not_owner")
+    assert can_open_next_mcp(fresh, "secretary") == (False, "not_owner")
+
+
+def test_next_reading_owner_for_delegate():
+    """Новое чтение, открытое доверенным лицом, остаётся на авторе вопроса
+    (иначе автор терял бы права на него); сам автор и секретарь открывают
+    чтение на себе, как раньше."""
+    row = {"CREATED_BY": "@author"}
+    assert next_reading_owner(row, "delegate", is_delegate=True) == "@author"
+    assert next_reading_owner(row, "author", is_delegate=False) is None
+    assert next_reading_owner(row, "secretary", is_delegate=False) is None
+    assert next_reading_owner({}, "delegate", is_delegate=True) is None
+    assert next_reading_owner(None, "delegate", is_delegate=True) is None
 
 
 def test_window_counts_from_updated_at_then_created_at():

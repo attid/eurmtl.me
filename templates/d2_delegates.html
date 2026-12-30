@@ -1,0 +1,41 @@
+{% extends 'tabler_base.html' %}
+{% block page_title %}D2 · Доверенные лица{% endblock %}
+{% block content %}
+{% include 'd2_header_buttons.html' %}
+<div class="mx-auto mt-4" style="max-width: 42rem">
+    <h2>Кому доверяю править мои вопросы</h2>
+    <p class="mb-1">Доверенные лица получают ваши права на все существующие и будущие вопросы в <strong>{{ org }}</strong>.</p>
+    <details class="mb-4">
+        <summary class="text-primary">Подробнее о полномочиях</summary>
+        <p class="mt-2 text-secondary">Они смогут править текст, тему и теги, открывать новое чтение и публиковать черновики, в том числе через своего агента. Чтобы отозвать доступ, снимите галочку и сохраните изменения. Доступ закроется в течение минуты.</p>
+    </details>
+    {% if people %}
+    <form id="delegates" method="post" action="/d2/delegates">
+        <input type="hidden" name="org" value="{{ org }}">
+        <div class="d-flex justify-content-between mb-2">
+            <strong>Подписанты {{ org }}</strong>
+            <span class="text-secondary" aria-live="polite">Выбрано <span id="selected">{{ selected_count }}</span> из {{ people|length }}</span>
+        </div>
+        <div class="list-group">
+            {% for p in people %}
+            <label class="list-group-item d-flex align-items-center gap-3 cursor-pointer{% if p.checked %} bg-blue-lt{% endif %}">
+                <input type="checkbox" class="form-check-input m-0" name="delegate" value="{{ p.telegram_id }}"{% if p.checked %} checked{% endif %}>
+                <span>@{{ p.username }}</span>
+            </label>
+            {% endfor %}
+        </div>
+        <div class="d-flex align-items-center flex-wrap gap-2 mt-3">
+            <button type="submit" class="btn btn-primary">Сохранить изменения</button>
+            <button type="reset" class="btn" hidden>Отменить</button>
+            <span role="status" class="text-secondary small"></span>
+        </div>
+    </form>
+    {% else %}
+    <p class="text-secondary">В {{ org }} кроме вас нет подписантов с профилем на сайте.</p>
+    {% endif %}
+    <a class="d-inline-block mt-4" href="/d2/fragment/edit?status=active">← К списку вопросов</a>
+</div>
+{% endblock %}
+{% block bottom_scripts %}
+{% if people %}<script src="/static/js/d2_delegates.js?20261230"></script>{% endif %}
+{% endblock %}

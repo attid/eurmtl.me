@@ -61,36 +61,64 @@ def is_owner(row: dict | None, username: Any) -> bool:
     return bool(created_by) and created_by == normalize_username(username)
 
 
-def can_edit_row(*, is_secretary: bool, row: dict | None, username: Any) -> bool:
-    """Право правки в вебе (решение владельца 2026-12-01): секретарь орги
-    или автор строки. Чужое для не-секретаря — как несуществующее."""
-    return bool(is_secretary) or is_owner(row, username)
+def can_edit_row(
+    *, is_secretary: bool, row: dict | None, username: Any, is_delegate: bool = False
+) -> bool:
+    """Право правки в вебе: секретарь орги, автор строки или его доверенное
+    лицо в этой орге (решение владельца 2026-12-01, доверенные — 2026-12-30:
+    у доверенного те же права, что у автора). is_delegate считает маршрут —
+    активная пара D2_DELEGATES (ORG, CREATED_BY, telegram_id). Чужое для
+    не-секретаря — как несуществующее."""
+    return bool(is_secretary) or is_owner(row, username) or bool(is_delegate)
 
 
-def can_publish_web(*, is_secretary: bool, row: dict | None, username: Any) -> bool:
+def can_publish_web(
+    *,
+    is_secretary: bool,
+    row: dict | None,
+    username: Any,
+    is_delegate: bool = False,
+) -> bool:
     """Публикация в вебе (как было): секретарь — всегда, в том числе
-    републикация удалённого поста; автор — только свой черновик."""
+    републикация удалённого поста; автор и его доверенное лицо — только
+    свой черновик (републикация — не авторское право)."""
     if is_secretary:
         return True
-    return is_owner(row, username) and not _is_published(row)
+    return (is_owner(row, username) or bool(is_delegate)) and not _is_published(row)
 
 
-def can_publish_mcp(row: dict | None, username: Any) -> tuple[bool, str]:
-    """MCP: публикует только автор черновика. Опубликованное не
-    републикуется — это секретарская операция, через веб.
+def can_publish_mcp(
+    row: dict | None, username: Any, *, is_delegate: bool = False
+) -> tuple[bool, str]:
+    """MCP: публикует автор черновика или его доверенное лицо. Опубликованное
+    не републикуется — это секретарская операция, через веб.
     Возвращает (можно, причина отказа)."""
-    if not is_owner(row, username):
+    if not (is_owner(row, username) or is_delegate):
         return False, "not_owner"
     if _is_published(row):
         return False, "already_published"
     return True, ""
 
 
-def can_open_next_mcp(row: dict | None, username: Any) -> tuple[bool, str]:
-    """Перенос чтения через MCP — только своего вопроса (как правка)."""
-    if not is_owner(row, username):
+def can_open_next_mcp(
+    row: dict | None, username: Any, *, is_delegate: bool = False
+) -> tuple[bool, str]:
+    """Перенос чтения через MCP — своего вопроса (автор или доверенное лицо)."""
+    if not (is_owner(row, username) or is_delegate):
         return False, "not_owner"
     return True, ""
+
+
+def next_reading_owner(
+    row: dict | None, username: Any, is_delegate: bool
+) -> str | None:
+    """CREATED_BY нового чтения, когда его открывает доверенное лицо: сам
+    автор вопроса — вопрос со всеми чтениями остаётся его (решение владельца
+    2026-12-30: у доверенного права автора). Автору и секретарю — None, как
+    раньше: новое чтение на том, кто его открыл."""
+    if is_delegate and not is_owner(row, username):
+        return (row or {}).get("CREATED_BY") or None
+    return None
 
 
 def parse_clock(value: Any) -> datetime | None:
@@ -120,12 +148,19 @@ def editable_until(row: dict | None) -> datetime | None:
 
 
 def can_update_mcp(
-    row: dict | None, username: Any, now: datetime | None = None
+    row: dict | None,
+    username: Any,
+    now: datetime | None = None,
+    *,
+    is_secretary: bool = False,
+    is_delegate: bool = False,
 ) -> tuple[bool, str, datetime | None]:
-    """MCP: правит только автор; опубликованное — в окне EDIT_WINDOW от
+    """MCP: правит автор, его доверенное лицо и секретарь орги (решение
+    владельца 2026-12-30; для секретаря это только правка — публикация чужого
+    черновика остаётся в вебе); опубликованное — в окне EDIT_WINDOW от
     последнего сохранения (любого — веба и агента). Возвращает
     (можно, причина отказа, конец окна)."""
-    if not is_owner(row, username):
+    if not (is_owner(row, username) or is_secretary or is_delegate):
         return False, "not_owner", None
     if not _is_published(row):
         return True, "", None
@@ -836,11 +871,14 @@ async def create_next_reading_draft(
     title: str,
     reading: int,
     actor: Actor,
+    owner: str | None = None,
 ) -> str:
     """Черновик следующего чтения того же вопроса (тот же номер). Автор
-    нового чтения — actor. Ошибки: reading_range, reading_exists (там уже
-    опубликовано), draft_exists (черновик этого чтения уже есть — details
-    ['row']). Тема вопроса меняется сразу, как в вебе. Возвращает uuid."""
+    нового чтения — actor; owner — когда перенос делает доверенное лицо
+    автора (решение 2026-12-30): новое чтение остаётся на авторе вопроса,
+    иначе автор терял бы права на него. Ошибки: reading_range, reading_exists
+    (там уже опубликовано), draft_exists (черновик этого чтения уже есть —
+    details ['row']). Тема вопроса меняется сразу, как в вебе. Возвращает uuid."""
     web = _web()
     from other.grist_tools import grist_manager, MTLGrist
 
@@ -880,7 +918,7 @@ async def create_next_reading_draft(
                         "EXTRA": "",
                         "STATUS": status,
                         "TAGS": web.tags_cell(tags),
-                        "CREATED_BY": actor.by,
+                        "CREATED_BY": owner or actor.by,
                         "CREATED_AT": created_at,
                         "UPDATED_AT": created_at,
                     }
@@ -917,10 +955,13 @@ async def open_next_reading(
     reading: int,
     as_draft: bool,
     actor: Actor,
+    owner: str | None = None,
 ) -> NextResult:
     """Перенос вопроса в следующее чтение: черновик этого чтения уже есть —
     обновляется и (не as_draft) публикуется, дубль не плодится; иначе —
-    новая строка с автором actor. Не as_draft: сначала пост, затем строка
+    новая строка с автором actor (owner — перенос доверенным лицом автора:
+    строка и подвал поста остаются на авторе вопроса, решение 2026-12-30).
+    Не as_draft: сначала пост, затем строка
     со ссылкой, затем автостатус прошлого чтения (без публикации — автостатуса
     нет). Ошибки: reading_range, reading_exists, channel_missing."""
     web = _web()
@@ -985,7 +1026,7 @@ async def open_next_reading(
                 tags=tags,
                 links_url=web._question_links(question["id"], question_data),
                 uuid_url=new_uuid,
-                username=actor.by,
+                username=owner or actor.by,
             )
         except QuestionOpError as e:
             if e.code != "channel_missing":
@@ -1000,7 +1041,7 @@ async def open_next_reading(
         "EXTRA": "",
         "STATUS": status,
         "TAGS": web.tags_cell(tags),
-        "CREATED_BY": actor.by,
+        "CREATED_BY": owner or actor.by,
         "CREATED_AT": created_at,
         "UPDATED_AT": created_at,
     }

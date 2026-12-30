@@ -28,6 +28,7 @@ from services.d2_readings import (
     create_question,
     editable_until,
     is_owner,
+    next_reading_owner,
     publish_reading,
 )
 
@@ -285,15 +286,19 @@ def _latest_published_reading(question, question_data, exclude_uuid: str) -> int
 
 
 def _publish_blocker(
-    row: dict, question: dict, question_data: list, username: str
+    row: dict,
+    question: dict,
+    question_data: list,
+    username: str,
+    is_delegate: bool = False,
 ) -> str:
     """Почему чтение нельзя опубликовать через MCP: not_owner / already_published
     / reading_past (не старше опубликованного) / '' — можно. Один предикат для
     d2_get_question (can_publish) и d2_publish — права на слуху и в гейте
-    не расходятся."""
+    не расходятся. Публикует автор или его доверенное лицо (2026-12-30)."""
     from routers.decision import _readings_int
 
-    allowed, reason = can_publish_mcp(row, username)
+    allowed, reason = can_publish_mcp(row, username, is_delegate=is_delegate)
     if not allowed:
         return reason
     reading = _readings_int(row) or 1
@@ -349,7 +354,13 @@ async def tool_d2_get_question(
         # Существование чужого вопроса не палим (как decision.py:565): текст
         # тот же, что у «нет такого uuid».
         raise ToolError(f"чтение с uuid '{uuid_}' не найдено")
-    from routers.decision import _org_readings, _readings_int, tags_from_cell
+    from routers.decision import (
+        _is_delegate,
+        _is_org_secretary_id,
+        _org_readings,
+        _readings_int,
+        tags_from_cell,
+    )
 
     # Все чтения вопроса (как readings_nav в вебе, decision.py:573-580):
     # при смене reading веб создаёт новую строку с новым UUID, старая остаётся.
@@ -357,9 +368,13 @@ async def tool_d2_get_question(
         r for r in question_data if str(r.get("QUESTION_ID")) == str(question["id"])
     ]
     rows.sort(key=lambda r: _readings_int(r) or 0)
+    # Секретарь — право на любую строку орги; доверенное лицо — на строки
+    # своего автора (решение владельца 2026-12-30).
+    is_secretary = await _is_org_secretary_id(org, tg_id)
     readings = []
     for r in rows:
         until = editable_until(r)
+        is_delegate = await _is_delegate(org, r, tg_id)
         readings.append(
             {
                 "uuid": r.get("UUID"),
@@ -374,8 +389,12 @@ async def tool_d2_get_question(
                 "is_draft": not (r.get("TELEGRAM_LINK") or ""),
                 # Права агенту заранее — меньше обречённых вызовов.
                 "is_owner": is_owner(r, username),
-                "can_update": can_update_mcp(r, username)[0],
-                "can_publish": _publish_blocker(r, question, question_data, username)
+                "can_update": can_update_mcp(
+                    r, username, is_secretary=is_secretary, is_delegate=is_delegate
+                )[0],
+                "can_publish": _publish_blocker(
+                    r, question, question_data, username, is_delegate
+                )
                 == "",
                 # None — черновик (правится без окна) или нет часов.
                 "editable_until": until.isoformat() if until else None,
@@ -396,7 +415,11 @@ async def tool_d2_get_question(
         "can_open_next_reading": bool(
             latest is not None
             and next_reading is not None
-            and can_open_next_mcp(latest, username)[0]
+            and can_open_next_mcp(
+                latest,
+                username,
+                is_delegate=await _is_delegate(org, latest, tg_id),
+            )[0]
         ),
     }
 
@@ -455,8 +478,9 @@ async def _create_next_reading_draft(
 ) -> dict:
     """Черновик следующего чтения того же вопроса (перенос без публикации):
     d2_create_draft с parent_uuid — uuid текущего чтения. Вопрос тот же
-    (номер, тема по умолчанию), автор нового чтения — владелец токена."""
-    from routers.decision import _readings_int, statuses
+    (номер, тема по умолчанию); автор нового чтения — владелец токена, кроме
+    доверенного лица автора: то открывает чтение на авторе вопроса."""
+    from routers.decision import _is_delegate, _readings_int, statuses
     from services.d2_readings import create_next_reading_draft
 
     if args.get("org") or args.get("number") is not None:
@@ -465,7 +489,11 @@ async def _create_next_reading_draft(
         )
     row, question, question_data = await _find_reading(parent_uuid)
     org = _question_org(question)
-    if org not in allowed_orgs or not can_open_next_mcp(row, username)[0]:
+    is_delegate = await _is_delegate(org, row, tg_id)
+    if (
+        org not in allowed_orgs
+        or not can_open_next_mcp(row, username, is_delegate=is_delegate)[0]
+    ):
         # Существование чужого вопроса не палим (как decision.py:565).
         raise ToolError(f"чтение с uuid '{parent_uuid}' не найдено")
     body = str(args.get("body") or "")
@@ -503,6 +531,7 @@ async def _create_next_reading_draft(
             title=clean_title,
             reading=reading,  # type: ignore[arg-type]
             actor=Actor(tg_id, username, SOURCE_MCP),
+            owner=next_reading_owner(row, username, is_delegate),
         )
     except QuestionOpError as e:
         raise ToolError(_op_error_text(e, org))
@@ -521,17 +550,24 @@ async def _create_next_reading_draft(
 async def tool_d2_publish(
     args: dict, tg_id: int, username: str, allowed_orgs: set, token_hash: str
 ) -> dict:
-    """Опубликовать свой черновик: новый вопрос → пост; следующее чтение →
+    """Опубликовать свой черновик (или черновик автора, доверившего вам
+    вопрос): новый вопрос → пост; следующее чтение →
     пост + прошлое чтение в ☑️ #next со ссылкой. Републикация удалённого
     поста — не здесь (секретарь, через веб)."""
     uuid_ = str(args.get("uuid") or "").strip()
     if not uuid_:
         raise ToolError("поле 'uuid' обязательно")
-    from routers.decision import _readings_int
+    from routers.decision import _is_delegate, _readings_int
 
     row, question, question_data = await _find_reading(uuid_)
     org = _question_org(question)
-    reason = _publish_blocker(row, question, question_data, username)
+    reason = _publish_blocker(
+        row,
+        question,
+        question_data,
+        username,
+        await _is_delegate(org, row, tg_id),
+    )
     if org not in allowed_orgs or reason == "not_owner":
         # Существование чужого вопроса не палим (как decision.py:565).
         raise ToolError(f"чтение с uuid '{uuid_}' не найдено")
@@ -586,10 +622,16 @@ async def tool_d2_publish(
 async def tool_d2_update_draft(
     args: dict, tg_id: int, username: str, allowed_orgs: set, token_hash: str
 ) -> dict:
-    """Правка своего чтения: черновик — без окна, опубликованное — в окне
-    EDIT_WINDOW от последнего сохранения (тело/тема/теги/статус; пост в
-    Telegram правится)."""
-    from routers.decision import _row_is_published, statuses, tags_from_cell
+    """Правка чтения: своё (или своего автора, доверившего вам вопрос) —
+    без ограничений; секретарь орги — любое чтение орги (решение владельца
+    2026-12-30). Черновик — без окна, опубликованное — в окне EDIT_WINDOW от
+    последнего сохранения (тело/тема/теги/статус; пост в Telegram правится)."""
+    from routers.decision import (
+        _row_rights,
+        _row_is_published,
+        statuses,
+        tags_from_cell,
+    )
     from services.d2_readings import save_reading
 
     uuid_ = str(args.get("uuid") or "").strip()
@@ -597,15 +639,18 @@ async def tool_d2_update_draft(
         raise ToolError("поле 'uuid' обязательно")
     row, question, _ = await _find_reading(uuid_)
     org = _question_org(question)
-    allowed, reason, until = can_update_mcp(row, username)
+    is_secretary, is_delegate = await _row_rights(org, row, tg_id)
+    allowed, reason, until = can_update_mcp(
+        row, username, is_secretary=is_secretary, is_delegate=is_delegate
+    )
     if org not in allowed_orgs or reason == "not_owner":
         # Существование чужого вопроса не палим (как decision.py:565).
         raise ToolError(f"чтение с uuid '{uuid_}' не найдено")
     if reason == "window_closed":
         when = f" (окно закрылось {until.date().isoformat()})" if until else ""
         raise ToolError(
-            f"окно правки опубликованного чтения закрыто{when}: агент правит своё "
-            f"чтение {EDIT_WINDOW.days} дней после последнего сохранения; "
+            f"окно правки опубликованного чтения закрыто{when}: агент правит чтение "
+            f"{EDIT_WINDOW.days} дней после последнего сохранения; "
             f"продлить — сохраните вопрос через веб"
         )
     published = _row_is_published(row)
@@ -839,7 +884,8 @@ TOOLS_LIST = [
         "number — необязательно (по умолчанию следующий "
         "свободный); reading — необязательно (по умолчанию 1); tags — "
         "необязательно (хештеги поста). Как будет выглядеть пост — d2_preview. "
-        "Возвращает uuid. С parent_uuid (uuid текущего чтения своего вопроса) "
+        "Возвращает uuid. С parent_uuid (uuid текущего чтения своего вопроса "
+        "или вопроса, автор которого доверил его вам) "
         "— черновик СЛЕДУЮЩЕГО чтения того же вопроса (перенос: тот же номер, "
         "тема по умолчанию — тема вопроса, body обязателен; reading — по "
         "умолчанию следующее, можно и любое старше опубликованных — например, "
@@ -879,7 +925,8 @@ TOOLS_LIST = [
     ),
     (
         "d2_publish",
-        "Опубликовать Свой черновик в Telegram (перед публикацией — "
+        "Опубликовать Свой черновик в Telegram (или черновик автора, "
+        "доверившего вам вопрос; перед публикацией — "
         "d2_preview). Новый вопрос → пост в канале чтения; черновик "
         "следующего чтения → пост, а прошлое чтение в ❗️ #active получает "
         "☑️ #next и ссылку на новое в подвале своего поста (перенос без "
@@ -897,7 +944,8 @@ TOOLS_LIST = [
     ),
     (
         "d2_update_draft",
-        "Править Своё чтение по uuid: title (тема), body (HTML, абзацы "
+        "Править чтение по uuid: своё, своего автора (доверил вам вопрос) "
+        "или — секретарю орги — любое чтение орги. title (тема), body (HTML, абзацы "
         "<p>...</p> — как в d2_create_draft), status, tags (пустая строка "
         "убирает теги). status — ровно одна из строк: '❗️ #active', '☑️ #next', "
         "'✅ #done', '🔂 #resign', '‼️ #control', '🔇 #canceled' (с эмодзи, как "
@@ -906,8 +954,9 @@ TOOLS_LIST = [
         + str(EDIT_WINDOW.days)
         + " дней после последнего сохранения (editable_until в "
         "d2_get_question), пост в Telegram правится; любое сохранение "
-        "(и агента) начинает окно заново. Чужое не правится (секретарь "
-        "правит чужое через веб). Как будет выглядеть пост после правки — "
+        "(и агента) начинает окно заново. Чужое (не своё и не доверенное) не "
+        "правится; секретарь орги правит любое чтение своей орги. Как будет "
+        "выглядеть пост после правки — "
         "d2_preview. Для опубликованного возвращает telegram_updated (false — "
         "Grist сохранён, пост в Telegram не изменён).",
         {

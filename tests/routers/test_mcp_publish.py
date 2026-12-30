@@ -143,6 +143,26 @@ async def _add_gora_draft(
     return question_id
 
 
+async def _delegate(org, owner, tg_id, active=True):
+    """Пара доверия — напрямую в двойник (как её пишет /d2/delegates)."""
+    await grist_manager.post_data(
+        MTLGrist.D2_DELEGATES,
+        {
+            "records": [
+                {
+                    "fields": {
+                        "ORG": org,
+                        "OWNER": owner,
+                        "DELEGATE": tg_id,
+                        "ACTIVE": active,
+                    }
+                }
+            ]
+        },
+    )
+    _d2_invalidate_cache()
+
+
 def _iso(days_ago: float) -> str:
     return (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat()
 
@@ -216,7 +236,10 @@ async def test_publish_foreign_and_missing_hidden(
     before = _snapshot(d2_stand)
     for token, uuid in (
         (signer_token, "1" * 32),  # goramember: не автор
-        (secretary_token, "1" * 32),  # секретарь в MCP без особых прав
+        (
+            secretary_token,
+            "1" * 32,
+        ),  # публикация чужого секретарю закрыта (правка — отдельно)
         (secretary_token, "f" * 32),  # нет такого
     ):
         is_error, text = await _call(client, token, "d2_publish", {"uuid": uuid})
@@ -855,3 +878,176 @@ async def test_parent_uuid_can_skip_to_any_later_reading(
         {"parent_uuid": created["uuid"], "reading": 4, "body": "<p>x</p>"},
     )
     assert is_error and "вне диапазона" in text
+
+
+# ------------------------------------------- Секретарь и доверенные (2026-12-30)
+
+
+@pytest.mark.asyncio
+async def test_secretary_updates_foreign_reading_within_window(
+    client, d2_stand, secretary_token
+):
+    """Секретарь через агента правит чужое чтение своей орги (решение
+    владельца 2026-12-30): опубликованное — в окне, пост редактируется, счётчик
+    правок списан; вне окна — отказ; черновик — без окна. Публикация чужого
+    черновика и перенос — по-прежнему «не найдено». d2_get_question отдаёт
+    права заранее."""
+    fresh = "1" * 32
+    await _add_gora_draft(
+        110,
+        fresh,
+        created_by="@someoneelse",
+        link="https://t.me/c/1767165598/90",
+        updated_at=_iso(1),
+    )
+    old = "2" * 32
+    await _add_gora_draft(
+        111,
+        old,
+        created_by="@someoneelse",
+        link="https://t.me/c/1767165598/91",
+        updated_at=_iso(8),
+    )
+    draft = "3" * 32
+    await _add_gora_draft(112, draft, created_by="@someoneelse")
+
+    _, info = await _call(client, secretary_token, "d2_get_question", {"uuid": fresh})
+    reading = info["readings"][0]
+    assert (
+        not reading["is_owner"] and reading["can_update"] and not reading["can_publish"]
+    )
+    _, info = await _call(client, secretary_token, "d2_get_question", {"uuid": old})
+    assert not info["readings"][0]["can_update"] and not info["can_open_next_reading"]
+
+    is_error, payload = await _call(
+        client,
+        secretary_token,
+        "d2_update_draft",
+        {"uuid": fresh, "body": "<p>Правка</p>"},
+    )
+    assert not is_error and payload["telegram_updated"] is True
+    row = _row(d2_stand, fresh)
+    assert row["BODY"] == "<p>Правка</p>" and row["CREATED_BY"] == "@someoneelse"
+    log = d2_stand.rows("D2_QUESTION_LOG")[-1]
+    assert (log["EDITED_BY"], log["SOURCE"]) == ("@itolstov", "mcp")
+    assert _methods(d2_stand) == ["editMessageText"]
+    assert int(d2_stand.tg_calls()[0]["payload"]["message_id"]) == 90
+    assert mcp.mcp_counters.used(hash_token(secretary_token), "edit_published") == 1
+
+    is_error, text = await _call(
+        client, secretary_token, "d2_update_draft", {"uuid": old, "body": "<p>x</p>"}
+    )
+    assert is_error and "окно правки опубликованного чтения закрыто" in text
+
+    is_error, payload = await _call(
+        client,
+        secretary_token,
+        "d2_update_draft",
+        {"uuid": draft, "body": "<p>Черновик</p>"},
+    )
+    assert not is_error and payload == {"uuid": draft, "updated": ["BODY"]}
+
+    before = _snapshot(d2_stand)
+    is_error, text = await _call(client, secretary_token, "d2_publish", {"uuid": draft})
+    assert is_error and "не найдено" in text
+    is_error, text = await _call(
+        client,
+        secretary_token,
+        "d2_create_draft",
+        {"parent_uuid": fresh, "body": "<p>x</p>"},
+    )
+    assert is_error and "не найдено" in text
+    assert _snapshot(d2_stand) == before and _methods(d2_stand) == ["editMessageText"]
+
+
+@pytest.mark.asyncio
+async def test_delegate_gets_author_rights_via_mcp(client, d2_stand, signer_token):
+    """Доверенное лицо автора (решение владельца 2026-12-30) через агента делает
+    то же, что автор: правит его чтение (окно, подпись в логе — доверенного),
+    публикует его черновик (подвал — автор), открывает следующее чтение — на
+    авторе. Чужой автор, пара в другой орге и отзыв прав не дают."""
+    await _delegate("GORA", "@itolstov", GORA_SIGNER_ID)
+    published = "4" * 32
+    await _add_gora_draft(
+        113,
+        published,
+        created_by="@itolstov",
+        link="https://t.me/c/1767165598/92",
+        updated_at=_iso(1),
+    )
+    draft = "5" * 32
+    await _add_gora_draft(114, draft, created_by="@Itolstov")  # регистр и '@' неважны
+    foreign = "6" * 32
+    await _add_gora_draft(115, foreign, created_by="@someoneelse")
+
+    _, info = await _call(client, signer_token, "d2_get_question", {"uuid": published})
+    reading = info["readings"][0]
+    assert not reading["is_owner"] and reading["can_update"]
+    assert info["can_open_next_reading"]
+
+    is_error, payload = await _call(
+        client,
+        signer_token,
+        "d2_update_draft",
+        {"uuid": published, "body": "<p>Правка</p>"},
+    )
+    assert not is_error and payload["telegram_updated"] is True
+    assert _row(d2_stand, published)["CREATED_BY"] == "@itolstov"
+    log = d2_stand.rows("D2_QUESTION_LOG")[-1]
+    assert (log["EDITED_BY"], log["SOURCE"]) == ("@goramember", "mcp")
+
+    is_error, result = await _call(client, signer_token, "d2_publish", {"uuid": draft})
+    assert not is_error, result
+    assert _row(d2_stand, draft)["CREATED_BY"] == "@Itolstov"
+    send = d2_stand.tg_calls()[-1]
+    assert any(
+        isinstance(t, str) and t.startswith("Added by @Itolstov")
+        for t in _texts(_blocks(send))
+    )
+
+    # Следующее чтение вопроса автора — остаётся на авторе.
+    is_error, second = await _call(
+        client,
+        signer_token,
+        "d2_create_draft",
+        {"parent_uuid": published, "body": "<p>Второе чтение</p>"},
+    )
+    assert not is_error, second
+    row = _row(d2_stand, second["uuid"])
+    assert (
+        row["READING"] == 2
+        and row["CREATED_BY"] == "@itolstov"
+        and not row.get("TELEGRAM_LINK")
+    )
+
+    # Чужой автор — не доверенный ему: прав нет, существование не палим.
+    _, info = await _call(client, signer_token, "d2_get_question", {"uuid": foreign})
+    assert not info["readings"][0]["can_update"] and not info["can_open_next_reading"]
+    is_error, text = await _call(
+        client, signer_token, "d2_update_draft", {"uuid": foreign, "body": "<p>x</p>"}
+    )
+    assert is_error and "не найдено" in text
+
+    # Пара в другой орге не открывает чужую оргу (гейт видимости).
+    await _delegate("PFM", "@itolstov", GORA_SIGNER_ID)
+    is_error, text = await _call(
+        client,
+        signer_token,
+        "d2_get_question",
+        {"uuid": "aaaabbbbccccddddeeeeffff00001111"},
+    )
+    assert is_error and "не найдено" in text
+
+    # Отзыв доверия — строка пары гаснет, права закрываются.
+    pair = next(r for r in d2_stand.rows("D2_DELEGATES") if r["ORG"] == "GORA")
+    await grist_manager.patch_data(
+        MTLGrist.D2_DELEGATES,
+        {"records": [{"id": pair["id"], "fields": {"ACTIVE": False}}]},
+    )
+    _d2_invalidate_cache()
+    _, info = await _call(client, signer_token, "d2_get_question", {"uuid": published})
+    assert not info["readings"][0]["can_update"] and not info["can_open_next_reading"]
+    is_error, text = await _call(
+        client, signer_token, "d2_update_draft", {"uuid": published, "body": "<p>x</p>"}
+    )
+    assert is_error and "не найдено" in text

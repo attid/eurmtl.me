@@ -89,6 +89,10 @@ class MTLGrist:
     # Лог версий текста чтений: старая версия перед каждым сохранением
     # (services/d2_readings.py). Таблицу и колонки создаёт владелец руками.
     D2_QUESTION_LOG = GristTableConfig("3Fk4hjCv847GBx8ZTCPN2Y", "D2_QUESTION_LOG")
+    # Доверенные лица авторов d2 (решение владельца 2026-12-30): одна строка =
+    # пара ORG/OWNER(@username)/DELEGATE(telegram_id)/ACTIVE. Таблицу создаёт
+    # владелец руками; сайт читает и пишет строки (routers/decision.py).
+    D2_DELEGATES = GristTableConfig("3Fk4hjCv847GBx8ZTCPN2Y", "D2_DELEGATES")
 
     MAIN_CHAT_INCOME = GristTableConfig("khWn5KMRbfUQQoaPydjhGt", "Main_chat_income")
     MAIN_CHAT_OUTCOME = GristTableConfig("khWn5KMRbfUQQoaPydjhGt", "Main_chat_outcome")
@@ -662,22 +666,12 @@ async def load_org_signers(main_addresses: List[str]) -> Dict[str, set]:
     return dict(zip(unique_addresses, signer_lists))
 
 
-async def user_org_names(user_telegram_id: int) -> set:
-    """Имена организаций, видимых пользователю: он подписант MAIN_ADDRESS.
-
-    Тест-режим: Horizon не дергается — подписанты берутся из grist_cache
-    (EURMTL_users/account_id), как для прода, только источник счётов другой.
-    activate_stand мокает stellar_client.get_fund_signers; здесь свой путь.
-    """
-    from other import orgs_config
-
-    cache_key = f"org_names:{user_telegram_id}"
-    cached = await org_signers_cache.get(cache_key)
-    if cached is not None:
-        return cached
-
-    org_addresses = {o.name: o.main_address for o in orgs_config.ORGS if o.main_address}
-
+async def _org_signers_with_users(
+    org_addresses: Dict[str, str],
+) -> tuple[Dict[str, set], Dict[str, User]]:
+    """Подписанты MAIN_ADDRESS и их карточки Users: ({адрес: {ключ
+    подписанта}}, {ключ: User}). Один источник для видимости орг по человеку
+    (user_org_names) и списка подписантов орги (org_signer_users)."""
     if config.test_mode:
         # Стенд: вместо Horizon — таблицы двойника. Подписант счёта =
         # пользователь, чей account_id совпадает с MAIN_ADDRESS.
@@ -711,6 +705,25 @@ async def user_org_names(user_telegram_id: int) -> set:
             for signer_key in signer_keys
         }
         users_map = await load_users_from_grist(list(signer_account_ids))
+    return signers_by_address, users_map
+
+
+async def user_org_names(user_telegram_id: int) -> set:
+    """Имена организаций, видимых пользователю: он подписант MAIN_ADDRESS.
+
+    Тест-режим: Horizon не дергается — подписанты берутся из grist_cache
+    (EURMTL_users/account_id), как для прода, только источник счётов другой.
+    activate_stand мокает stellar_client.get_fund_signers; здесь свой путь.
+    """
+    from other import orgs_config
+
+    cache_key = f"org_names:{user_telegram_id}"
+    cached = await org_signers_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
+    org_addresses = {o.name: o.main_address for o in orgs_config.ORGS if o.main_address}
+    signers_by_address, users_map = await _org_signers_with_users(org_addresses)
 
     visible: set = set()
     for org_name, address in org_addresses.items():
@@ -728,6 +741,27 @@ async def user_org_names(user_telegram_id: int) -> set:
 
     await org_signers_cache.set(cache_key, visible)
     return visible
+
+
+async def org_signer_users(org: str) -> list[dict]:
+    """Подписанты MAIN_ADDRESS орги — [{telegram_id, username}], по алфавиту
+    username. Орга без адреса и подписант без карточки Users (не пользователь
+    сайта) в список не попадают. Для страницы «кому доверяю править мои
+    вопросы» (routers/decision.py)."""
+    from other import orgs_config
+
+    main_address = next(
+        (o.main_address for o in orgs_config.ORGS if o.name == org), None
+    )
+    if not main_address:
+        return []
+    signers_by_address, users_map = await _org_signers_with_users({org: main_address})
+    people = [
+        {"telegram_id": int(user.telegram_id), "username": user.username or ""}
+        for key in signers_by_address.get(main_address, set())
+        if (user := users_map.get(key)) and user.telegram_id
+    ]
+    return sorted(people, key=lambda p: p["username"].lower())
 
 
 async def get_grist_asset_by_code(asset_code: str) -> Optional[Dict[str, Any]]:
