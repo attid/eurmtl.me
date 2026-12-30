@@ -100,6 +100,28 @@
 uv run -p 3.13 --extra dev …`; `.env` собран из `.env_sample` плюс отсутствующие
 в образце `domain`, `domain_account_id`, `domain_key` (заглушки).
 
+## Дополнение 30 декабря: текст карточки финализации
+
+Владелец спросил, что будет после дедлайна. Выяснилось: у кампании без капа,
+достигшей цели, карточка «Finalize campaign →» после дедлайна показывала бы
+«The target was not reached, so finalization will enable refunds» — шаблон
+выбирал текст по `s.is_full`, который для кампаний без капа всегда False.
+Кнопка при этом выплатила бы всё бенефициару. Решение владельца — чинить.
+
+- `_decorate_summary`: `target_reached = total >= target` — без привязки к потолку.
+- `crowdfunding_detail.html`: карточка финализации выбирает текст по
+  `s.target_reached`; для кампании без капа после дедлайна — «✓ Target reached»,
+  «Finalization pays the whole balance — N EURMTL, including contributions above
+  the target — to the beneficiary». Ветки `is_full` (кампания с потолком) и
+  `force_payout` не меняются.
+- Тесты: ожидаемый словарь получает `target_reached`; новый тест чистой функции
+  `test_decorate_summary_target_reached_ignores_cap`; в
+  `tests/routers/test_contracts.py` фикстура «full» дополняется `target_reached=True`
+  (фикстура повторяет выход handler, assertions не меняются).
+
+Проверки дополнения: целевые тесты — 90 passed; `ruff check` и
+`ruff format --check` — чисто; `pyright` по трём Python-файлам — 0 errors.
+
 ## Не в этом плане
 
 - Список вкладчиков с подсветкой Telegram — нужны `top_investors(n)` или

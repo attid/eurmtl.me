@@ -387,6 +387,7 @@ async def test_load_active_campaigns_reads_pages_and_attaches_addresses():
             "remaining": 1950000000,
             "remaining_display": "195",
             "is_full": False,
+            "target_reached": False,
             "ladder": False,
             "milestone": 0,
             "milestone_display": "",
@@ -433,6 +434,18 @@ def test_decorate_summary_ladder_off_after_deadline_and_with_cap():
     assert capped["ladder"] is False
     assert capped["is_full"] is True
     assert capped["status_label"] == "Active"
+
+
+def test_decorate_summary_target_reached_ignores_cap():
+    # Без капа is_full всегда False — текст финализации выбирает target_reached.
+    uncapped = _decorate_summary(
+        _summary(allow_oversubscription=True, total=3_000_000_000), DEADLINE + 1
+    )
+    assert uncapped["target_reached"] is True
+    assert uncapped["is_full"] is False
+
+    below = _decorate_summary(_summary(allow_oversubscription=True), NOW)
+    assert below["target_reached"] is False
 
 
 @pytest.mark.asyncio

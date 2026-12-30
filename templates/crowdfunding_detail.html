@@ -87,9 +87,13 @@
     {% elif s.status == 'active' and campaign.can_finalize %}
     <div class="card cf-card" data-cf-state="finalize">
         <div class="card-body">
-            {% if s.is_full %}
+            {% if s.target_reached %}
             <h3 class="text-success m-0">✓ Target reached</h3>
+            {% if s.is_full %}
             <p class="cf-muted mt-2 mb-0">This campaign is fully funded. Anyone can finalize it now — the whole balance goes to the beneficiary — or it can wait until the deadline.</p>
+            {% else %}
+            <p class="cf-muted mt-2 mb-0">The deadline has passed. Finalization pays the whole balance — {{ s.total_display }} EURMTL, including contributions above the target — to the beneficiary.</p>
+            {% endif %}
             {% elif s.force_payout %}
             <h3 class="m-0">Finalize campaign</h3>
             <p class="cf-muted mt-2 mb-0">The deadline has passed. Finalization pays {{ s.total_display }} EURMTL to the beneficiary, although the target was not reached.</p>

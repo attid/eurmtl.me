@@ -1253,7 +1253,9 @@ async def test_crowdfunding_detail_offers_finalize_by_state(client):
     overdue.update(can_invest=False, can_finalize=True)
     full = _campaign_detail()
     full.update(can_invest=False, can_finalize=True)
-    full["summary"].update(is_full=True, total=3000000000, total_display="300")
+    full["summary"].update(
+        is_full=True, target_reached=True, total=3000000000, total_display="300"
+    )
     with patch(
         "routers.contracts.load_campaign_detail",
         new=AsyncMock(return_value=overdue),

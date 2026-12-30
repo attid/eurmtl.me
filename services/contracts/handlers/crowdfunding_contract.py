@@ -347,6 +347,7 @@ def _decorate_summary(summary: dict, now_timestamp: int | None = None) -> dict:
     result["remaining"] = max(target - total, 0)
     result["remaining_display"] = format_token_amount(result["remaining"])
     result["is_full"] = (not result["allow_oversubscription"]) and total >= target
+    result["target_reached"] = total >= target
     is_open = now < result["deadline"]
     # Без капа цель — минимум для выплаты, а не потолок: после её достижения
     # полоса идёт до следующего рубежа с шагом в цель (10 → 20 → 30), чтобы
